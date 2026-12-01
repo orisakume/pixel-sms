@@ -1,0 +1,4 @@
+<resources>
+    <color name="pixel_starting_background">#22152F</color>
+    <bool name="pixel_starting_light_bars">false</bool>
+</resources>

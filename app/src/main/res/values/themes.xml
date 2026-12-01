@@ -1,0 +1,16 @@
+<resources>
+    <color name="pixel_starting_background">#F5ECFE</color>
+    <bool name="pixel_starting_light_bars">true</bool>
+    <style name="PixelInboxWindow" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/pixel_starting_background</item>
+        <item name="android:statusBarColor">@color/pixel_starting_background</item>
+        <item name="android:navigationBarColor">@color/pixel_starting_background</item>
+        <item name="android:windowLightStatusBar">@bool/pixel_starting_light_bars</item>
+        <item name="android:windowLightNavigationBar">@bool/pixel_starting_light_bars</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+    <style name="PixelInboxTheme" parent="PixelInboxWindow" />
+    <style name="PixelLauncherTheme" parent="android:style/Theme.NoDisplay">
+        <item name="android:windowDisablePreview">true</item>
+    </style>
+</resources>

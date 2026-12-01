@@ -1,0 +1,5 @@
+<resources>
+    <style name="PixelInboxTheme" parent="PixelInboxWindow">
+        <item name="android:windowSplashScreenBackground">@color/pixel_starting_background</item>
+    </style>
+</resources>

@@ -288,6 +288,7 @@ public final class PixelQaInstrumentation extends Instrumentation {
             set(activity, "conversations", conversations());
             prefs.edit().putBoolean("autoFestival", false).putBoolean("otpCleanup", false)
                 .putBoolean("animation", false).putBoolean("liquidGlassDock", false).apply();
+            exerciseStartupInbox();
             exerciseMatrix();
             exerciseCalendar();
             exerciseFilters();
@@ -302,6 +303,49 @@ public final class PixelQaInstrumentation extends Instrumentation {
         } finally {
             set(activity, "conversations", conversations);
         }
+    }
+
+    private void exerciseStartupInbox() {
+        if (activity.checkSelfPermission(android.Manifest.permission.READ_SMS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+        Object cachedConversations = get(activity, "conversations");
+        Object cachedState = get(activity, "inboxState");
+        try {
+            set(activity, "conversations", new JSONArray());
+            set(activity, "tab", 0);
+            set(activity, "filter", 0);
+            for (Object state : fieldConstants("inboxState")) {
+                set(activity, "inboxState", state);
+                invoke("render");
+                View root = (View) get(activity, "root");
+                String name = state.toString();
+                if (name.equals("LOADED")) {
+                    set(activity, "conversations", conversations());
+                    invoke("refreshThreadList", new Class<?>[]{boolean.class}, true);
+                    expect(root == get(activity, "root"), "Carrier result replaced the startup window");
+                    View inbox = (View) get(activity, "threadList");
+                    expect(hasLabel(inbox, "★  Ada Tester"), "Loaded conversation did not appear");
+                    View row = ((ViewGroup) inbox).getChildAt(0);
+                    invoke("refreshThreadList", new Class<?>[]{boolean.class}, false);
+                    expect(row == ((ViewGroup) inbox).getChildAt(0), "Unchanged inbox rebuilt its rows");
+                    set(activity, "conversations", new JSONArray());
+                } else {
+                    expect(hasLabel(root, "No conversations in All") == name.equals("EMPTY"),
+                        "Inbox advertised an empty result in " + name);
+                    if (name.equals("LOADING")) expect(hasLabel(root, "Loading phone SMS…"), "Missing loading state");
+                    if (name.equals("ERROR")) expect(hasLabel(root, "Could not read phone SMS. Tap to retry."), "Missing retry state");
+                }
+            }
+            report.append("Startup inbox loading, loaded, empty and retry states. Carrier results retain the window and unchanged rows.\n");
+        } finally {
+            set(activity, "conversations", cachedConversations);
+            set(activity, "inboxState", cachedState);
+        }
+    }
+
+    private static Object[] fieldConstants(String fieldName) {
+        try { return field(fieldName).getType().getEnumConstants(); }
+        catch (ReflectiveOperationException error) { throw new AssertionError(error); }
     }
 
     private void exerciseMatrix() {
@@ -1010,6 +1054,9 @@ public final class PixelQaInstrumentation extends Instrumentation {
             else editor.remove(key);
         }
         editor.commit();
+        if (activity != null && android.os.Build.VERSION.SDK_INT >= 31) {
+            runOnMainSync(() -> invoke("syncStartupNightMode", new Class<?>[]{int.class}, prefs.getInt("mode", 2)));
+        }
     }
 
     private Object invoke(String name) { return invoke(name, new Class<?>[0]); }

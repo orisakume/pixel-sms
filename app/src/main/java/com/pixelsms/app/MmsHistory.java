@@ -16,13 +16,15 @@ final class MmsHistory {
     record Entry(String thread, String address, String body, long date, long id, boolean outgoing,
                  boolean unread, boolean pendingDownload, JSONArray media) {}
 
-    static List<Entry> read(ContentResolver resolver) {
+    static List<Entry> read(ContentResolver resolver, java.util.function.BooleanSupplier cancelled) {
         var result = new ArrayList<Entry>();
         try (var rows = resolver.query(Telephony.Mms.CONTENT_URI,
             new String[]{"_id", "thread_id", "date", "msg_box", "read", "sub", "sub_cs", "m_type"},
             "(msg_box=1 AND m_type IN (130,132)) OR (msg_box=2 AND m_type=128)", null, "date DESC")) {
+            if (rows == null) return null;
             int count = 0;
-            while (rows != null && count++ < 4_000 && rows.moveToNext()) {
+            while (count++ < 4_000 && rows.moveToNext()) {
+                if (cancelled.getAsBoolean()) return null;
                 long id = rows.getLong(0);
                 boolean sent = rows.getInt(3) == 2;
                 Uri base = ContentUris.withAppendedId(Telephony.Mms.CONTENT_URI, id);
@@ -66,6 +68,7 @@ final class MmsHistory {
             }
         } catch (RuntimeException | org.json.JSONException error) {
             android.util.Log.w("PixelMms", "Could not read carrier MMS history", error);
+            return null;
         }
         return result;
     }
