@@ -100,6 +100,7 @@ public final class MainActivity extends Activity {
     private enum InboxState { LOADING, LOADED, EMPTY, ERROR }
     private InboxState inboxState = InboxState.LOADING;
     private boolean hasCarrierSnapshot;
+    private boolean smsPreviewVisible;
     private java.text.DateFormat carrierMessageTime;
     private LinearLayout threadList;
     private boolean observingSms, observingContactNames, smsForeground, smsLoading, smsReloadRequested;
@@ -441,6 +442,7 @@ public final class MainActivity extends Activity {
         }
         carrierDirty = false;
         int generation = smsGeneration;
+        boolean previewSms = !hasCarrierSnapshot && !smsPreviewVisible;
         smsLoading = true;
         if (inboxState == InboxState.EMPTY || !hasCarrierSnapshot && inboxState == InboxState.ERROR) {
             inboxState = InboxState.LOADING;
@@ -453,7 +455,7 @@ public final class MainActivity extends Activity {
             try {
                 mms = mmsWorker.submit(() -> MmsHistory.read(getContentResolver(),
                     () -> generation != smsGeneration || Thread.currentThread().isInterrupted()));
-                updates = readDeviceSms(generation, mms);
+                updates = readDeviceSms(generation, mms, previewSms);
             } catch (InterruptedException cancelled) {
                 Thread.currentThread().interrupt();
                 updates = null;
@@ -477,7 +479,8 @@ public final class MainActivity extends Activity {
                     boolean firstLoad = !hasCarrierSnapshot;
                     hasCarrierSnapshot = true;
                     inboxState = result.isEmpty() ? InboxState.EMPTY : InboxState.LOADED;
-                    mergeDeviceSms(result, firstLoad);
+                    mergeDeviceSms(result, firstLoad && !smsPreviewVisible);
+                    smsPreviewVisible = false;
                     if (firstLoad && threadList != null && threadList.isHardwareAccelerated()) {
                         threadList.getViewTreeObserver().registerFrameCommitCallback(this::reportFullyDrawn);
                     }
@@ -488,7 +491,7 @@ public final class MainActivity extends Activity {
     }
 
     private java.util.List<JSONObject> readDeviceSms(int generation,
-            java.util.concurrent.Future<java.util.List<MmsHistory.Entry>> mmsRead)
+            java.util.concurrent.Future<java.util.List<MmsHistory.Entry>> mmsRead, boolean previewSms)
             throws InterruptedException, java.util.concurrent.ExecutionException {
         var provider = android.provider.Telephony.Sms.CONTENT_URI;
         String[] fields = {"thread_id", "address", "body", "date", "type", "read", "_id"};
@@ -536,6 +539,24 @@ public final class MainActivity extends Activity {
             return null;
         }
         if (generation != smsGeneration) return null;
+        if (previewSms && !mmsRead.isDone() && !threads.isEmpty()) {
+            var preview = new java.util.ArrayList<JSONObject>(threads.size());
+            try {
+                for (var entry : threads.entrySet()) {
+                    JSONObject chat = copySmsObject(entry.getValue());
+                    var newestFirst = grouped.get(entry.getKey());
+                    JSONArray messages = new JSONArray();
+                    for (int i = newestFirst.size() - 1; i >= 0; i--) {
+                        messages.put(copySmsObject(newestFirst.get(i)));
+                    }
+                    put(chat, "messages", messages);
+                    preview.add(chat);
+                }
+                runOnUiThread(() -> showSmsPreview(generation, preview));
+            } catch (org.json.JSONException invalidPreview) {
+                android.util.Log.w("PixelSms", "Could not prepare early SMS rows", invalidPreview);
+            }
+        }
         var mmsEntries = mmsRead.get();
         if (mmsEntries == null) return null;
         for (MmsHistory.Entry mms : mmsEntries) {
@@ -573,6 +594,29 @@ public final class MainActivity extends Activity {
             put(entry.getValue(), "messages", new JSONArray(recent));
         }
         return new java.util.ArrayList<>(threads.values());
+    }
+
+    private static JSONObject copySmsObject(JSONObject source) throws org.json.JSONException {
+        // SMS fields are scalar. Isolate them from UI changes while the worker merges MMS.
+        JSONObject copy = new JSONObject();
+        for (var keys = source.keys(); keys.hasNext();) {
+            String key = keys.next();
+            copy.put(key, source.get(key));
+        }
+        return copy;
+    }
+
+    private void showSmsPreview(int generation, java.util.List<JSONObject> preview) {
+        if (generation != smsGeneration || !smsForeground || !smsLoading || locked ||
+            selectedChat >= 0 || notificationSender != null) return;
+        // Leave archived threads to the complete merge so its trash cutoff sees both transports.
+        preview.removeIf(chat -> {
+            JSONObject flags = deviceState.optJSONObject(chat.optString("threadKey"));
+            return flags != null && (flags.optLong("deletedAt") > 0 || flags.optLong("purgeThrough") > 0);
+        });
+        if (preview.isEmpty()) return;
+        smsPreviewVisible = true;
+        mergeDeviceSms(preview, true);
     }
 
     private String savedSmsName(String number) {
@@ -1200,8 +1244,8 @@ public final class MainActivity extends Activity {
 
     private boolean populateThreads(LinearLayout list, boolean people) {
         var rows = new java.util.ArrayList<InboxRow>();
-        var timeFormat = android.text.format.DateFormat.getTimeFormat(this);
-        var dateFormat = android.text.format.DateFormat.getDateFormat(this);
+        java.text.DateFormat timeFormat = null;
+        java.text.DateFormat dateFormat = null;
         var zone = java.time.ZoneId.systemDefault();
         var today = java.time.LocalDate.now(zone);
         String search = people ? "" : query.trim().toLowerCase(Locale.ROOT);
@@ -1228,6 +1272,10 @@ public final class MainActivity extends Activity {
                 String number = phoneNumber(search);
                 if (!matches(corpus.toString(), terms) &&
                     (number.isEmpty() || !normalizePhone(chat.optString("number")).contains(number))) continue;
+            }
+            if (timeFormat == null) {
+                timeFormat = android.text.format.DateFormat.getTimeFormat(this);
+                dateFormat = android.text.format.DateFormat.getDateFormat(this);
             }
             rows.add(new InboxRow(index, chat.optString("name"), snippet, inboxTimestamp(chat, timeFormat, dateFormat, zone, today), chat.optInt("unread"),
                 chat.optBoolean("pinned"), chat.optBoolean("favorite"), selectedThreads.contains(index)));

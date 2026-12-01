@@ -332,7 +332,25 @@ public final class PixelQaInstrumentation extends Instrumentation {
                 } else {
                     expect(hasLabel(root, "No conversations in All") == name.equals("EMPTY"),
                         "Inbox advertised an empty result in " + name);
-                    if (name.equals("LOADING")) expect(hasLabel(root, "Loading phone SMS…"), "Missing loading state");
+                    if (name.equals("LOADING")) {
+                        expect(hasLabel(root, "Loading phone SMS…"), "Missing loading state");
+                        Object loading = get(activity, "smsLoading");
+                        Object previewVisible = get(activity, "smsPreviewVisible");
+                        try {
+                            set(activity, "smsLoading", true);
+                            JSONObject sms = chat("Early SMS", "Text first", "SMS", "Personal", false);
+                            invoke("showSmsPreview", new Class<?>[]{int.class, java.util.List.class},
+                                get(activity, "smsGeneration"), new java.util.ArrayList<>(java.util.List.of(sms)));
+                            expect(root == get(activity, "root") && hasLabel(root, "Early SMS"),
+                                "SMS did not appear before the complete carrier result");
+                            expect(get(activity, "inboxState") == state && !hasLabel(root, "No conversations in All"),
+                                "An SMS preview completed the inbox load prematurely");
+                        } finally {
+                            set(activity, "conversations", new JSONArray());
+                            set(activity, "smsLoading", loading);
+                            set(activity, "smsPreviewVisible", previewVisible);
+                        }
+                    }
                     if (name.equals("ERROR")) expect(hasLabel(root, "Could not read phone SMS. Tap to retry."), "Missing retry state");
                 }
             }
