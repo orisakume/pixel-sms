@@ -1,0 +1,1044 @@
+package com.pixelsms.app;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.app.Notification;
+import android.app.NotificationManager;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.provider.Telephony;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.util.Map;
+
+public final class PixelQaInstrumentation extends Instrumentation {
+    private static final String FIXTURE_SENDER = "+12025550147";
+    private final StringBuilder report = new StringBuilder();
+    private Context context;
+    private SharedPreferences prefs;
+    private Map<String, ?> baseline;
+    private MainActivity activity;
+    private String smsRecipient;
+    private String incomingFixture;
+    private boolean testKeyboard;
+    private boolean testCarrierTrash;
+    private boolean testMotionTiming;
+    private boolean motionOnly;
+
+    @Override public void onCreate(Bundle arguments) {
+        super.onCreate(arguments);
+        smsRecipient = arguments == null ? null : arguments.getString("smsRecipient");
+        incomingFixture = arguments == null ? null : arguments.getString("incomingFixture");
+        testKeyboard = arguments != null && "true".equals(arguments.getString("keyboard"));
+        testCarrierTrash = arguments != null && "true".equals(arguments.getString("carrierTrash"));
+        testMotionTiming = arguments != null && "true".equals(arguments.getString("motionTiming"));
+        motionOnly = arguments != null && "true".equals(arguments.getString("motionOnly"));
+        start();
+    }
+
+    @Override public void onStart() {
+        Bundle outcome = new Bundle();
+        int status = Activity.RESULT_OK;
+        context = getTargetContext();
+        prefs = context.getSharedPreferences("pixel", Context.MODE_PRIVATE);
+        if (smsRecipient != null) {
+            verifyLiveSms(outcome);
+            return;
+        }
+        baseline = prefs.getAll();
+        try {
+            prefs.edit().putBoolean("lock", false).putBoolean("smsSetupSeen", true)
+                .putBoolean("otpCleanup", false).putString("deviceSmsState", "{}").apply();
+            activity = (MainActivity) startActivitySync(new Intent(context, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            waitForIdleSync();
+            if (motionOnly) exerciseMotionTiming();
+            else {
+                runChecked(this::exerciseUi);
+                if (testKeyboard) exerciseVisibleKeyboard();
+                if (testCarrierTrash) exerciseCarrierTrashProvider();
+                if (testMotionTiming) exerciseMotionTiming();
+                exerciseNotifications();
+                exerciseNotificationProfile();
+                exerciseModernEmoji();
+                exerciseMmsCodec();
+                if (incomingFixture != null) verifyIncomingFixture();
+            }
+        } catch (Throwable failure) {
+            failure.printStackTrace();
+            report.append("FAILED: ").append(failure).append('\n');
+            status = Activity.RESULT_CANCELED;
+        } finally {
+            SmsNotifications.cancel(context, FIXTURE_SENDER);
+            restorePreferences();
+            FestivalReceiver.refresh(context, prefs);
+            if (activity != null) runOnMainSync(activity::finish);
+        }
+        outcome.putString("stream", "\n" + report);
+        finish(status, outcome);
+    }
+
+    private void verifyIncomingFixture() {
+        try (var rows = context.getContentResolver().query(Telephony.Sms.Inbox.CONTENT_URI,
+                new String[]{"type"}, "body=?", new String[]{incomingFixture}, null)) {
+            expect(rows != null && rows.moveToFirst() && rows.getInt(0) == Telephony.Sms.MESSAGE_TYPE_INBOX,
+                "Emulated SMS delivery did not reach the Android inbox");
+        }
+        report.append("Android emulator radio delivered an incoming SMS through the default handler.\n");
+    }
+
+    private void exerciseMotionTiming() {
+        Object original = get(activity, "conversations");
+        var metricsThread = new android.os.HandlerThread("pixel-qa-frame-timing");
+        metricsThread.start();
+        var handler = new android.os.Handler(metricsThread.getLooper());
+        try {
+            for (int scene : new int[]{FestivalCalendar.DIWALI, FestivalCalendar.CHRISTMAS}) {
+                for (boolean full : new boolean[]{false, true}) {
+                    runChecked(() -> {
+                        set(activity, "conversations", conversations());
+                        set(activity, "selectedChat", -1);
+                        prefs.edit().putBoolean("animation", true).putBoolean("autoFestival", false)
+                            .putBoolean("fullBackground", full).putBoolean("liquidGlassDock", true)
+                            .putInt("scene", scene).apply();
+                        render(0);
+                    });
+                    SystemClock.sleep(500);
+                    var durations = new java.util.concurrent.ConcurrentLinkedQueue<Long>();
+                    var commands = new java.util.concurrent.ConcurrentLinkedQueue<Long>();
+                    var measuredDeadlines = new java.util.concurrent.atomic.AtomicInteger();
+                    var missedDeadlines = new java.util.concurrent.atomic.AtomicInteger();
+                    android.view.Window.OnFrameMetricsAvailableListener listener = (window, frame, dropped) -> {
+                        long duration = frame.getMetric(android.view.FrameMetrics.TOTAL_DURATION);
+                        if (duration <= 0) return;
+                        durations.add(duration);
+                        commands.add(frame.getMetric(android.view.FrameMetrics.COMMAND_ISSUE_DURATION));
+                        if (android.os.Build.VERSION.SDK_INT >= 31) {
+                            long deadline = frame.getMetric(android.view.FrameMetrics.DEADLINE);
+                            if (deadline > 0) {
+                                measuredDeadlines.incrementAndGet();
+                                if (duration > deadline) missedDeadlines.incrementAndGet();
+                            }
+                        }
+                    };
+                    runChecked(() -> activity.getWindow().addOnFrameMetricsAvailableListener(listener, handler));
+                    try { SystemClock.sleep(1_200); }
+                    finally { runChecked(() -> activity.getWindow().removeOnFrameMetricsAvailableListener(listener)); }
+                    var measured = new java.util.ArrayList<>(durations);
+                    measured.sort(Long::compareTo);
+                    expect(measured.size() >= 15, "No stable frame samples for an animated theme");
+                    double p95 = measured.get((int) Math.ceil(measured.size() * .95) - 1) / 1_000_000d;
+                    report.append(scene == FestivalCalendar.DIWALI ? "Diwali" : "Christmas")
+                        .append(full ? " full background" : " blended background").append(": p95 ")
+                        .append(String.format(java.util.Locale.ROOT, "%.1f ms", p95)).append(" over ")
+                        .append(measured.size()).append(" frames");
+                    if (measuredDeadlines.get() > 0) report.append(", deadline misses ")
+                        .append(missedDeadlines.get()).append('/').append(measuredDeadlines.get());
+                    var commandTimes = new java.util.ArrayList<>(commands);
+                    commandTimes.sort(Long::compareTo);
+                    if (!commandTimes.isEmpty()) report.append(", command issue p95 ")
+                        .append(String.format(java.util.Locale.ROOT, "%.1f ms",
+                            commandTimes.get((int) Math.ceil(commandTimes.size() * .95) - 1) / 1_000_000d));
+                    report.append(".\n");
+                }
+            }
+        } finally {
+            metricsThread.quitSafely();
+            runChecked(() -> {
+                set(activity, "conversations", original);
+                prefs.edit().putBoolean("animation", false).apply();
+                render(0);
+            });
+        }
+    }
+
+    private void exerciseMmsCodec() throws Exception {
+        var bitmap = Bitmap.createBitmap(32, 24, Bitmap.Config.ARGB_8888);
+        byte[] jpeg;
+        try {
+            bitmap.eraseColor(0xff8968d9);
+            var bytes = new java.io.ByteArrayOutputStream();
+            expect(bitmap.compress(Bitmap.CompressFormat.JPEG, 80, bytes), "MMS JPEG fixture");
+            jpeg = bytes.toByteArray();
+        } finally {
+            bitmap.recycle();
+        }
+        var pdu = new com.android.messaging.mmslib.pdu.SendReq();
+        pdu.setTo(new com.android.messaging.mmslib.pdu.EncodedStringValue[]{
+            new com.android.messaging.mmslib.pdu.EncodedStringValue(FIXTURE_SENDER)
+        });
+        pdu.setContentType("application/vnd.wap.multipart.mixed".getBytes(StandardCharsets.UTF_8));
+        var body = new com.android.messaging.mmslib.pdu.PduBody();
+        byte[] caption = "Pixel MMS caption".getBytes(StandardCharsets.UTF_8);
+        addMmsPart(body, "text/plain", "caption.txt", caption);
+        addMmsPart(body, "image/jpeg", "photo.jpg", jpeg);
+        pdu.setBody(body);
+        byte[] wire = new com.android.messaging.mmslib.pdu.PduComposer(context, pdu).make();
+        expect(wire != null && wire.length > jpeg.length, "MMS codec did not encode the attachment");
+        var decoded = new com.android.messaging.mmslib.pdu.PduParser(wire, true).parse();
+        expect(decoded instanceof com.android.messaging.mmslib.pdu.SendReq received &&
+            received.getBody().getPartsNum() == 2 &&
+            java.util.Arrays.equals(received.getBody().getPart(0).getData(), caption) &&
+            java.util.Arrays.equals(received.getBody().getPart(1).getData(), jpeg),
+            "MMS codec round trip changed the caption or image");
+        report.append("MMS photo and caption round trip through the MMS wire codec.\n");
+    }
+
+    private static void addMmsPart(com.android.messaging.mmslib.pdu.PduBody body,
+                                   String mime, String name, byte[] data) {
+        var part = new com.android.messaging.mmslib.pdu.PduPart();
+        part.setContentType(mime.getBytes(StandardCharsets.UTF_8));
+        part.setName(name.getBytes(StandardCharsets.UTF_8));
+        part.setContentLocation(name.getBytes(StandardCharsets.UTF_8));
+        part.setContentId(name.getBytes(StandardCharsets.UTF_8));
+        if ("text/plain".equals(mime)) part.setCharset(com.android.messaging.mmslib.pdu.CharacterSets.UTF_8);
+        part.setData(data);
+        body.addPart(part);
+    }
+
+    private void verifyLiveSms(Bundle outcome) {
+        int status = Activity.RESULT_CANCELED;
+        try {
+            expect(smsRecipient.matches("[+]?[0-9]{3,20}"), "Test recipient is invalid");
+            expect(NativeMms.isDefault(context) && NativeSms.allowed(context), "Pixel SMS needs the default SMS role");
+            String body = "Pixel SMS test - " + Long.toString(System.currentTimeMillis(), 36);
+            Intent compose = new Intent(Intent.ACTION_SENDTO,
+                android.net.Uri.fromParts("smsto", smsRecipient, null), context, MainActivity.class)
+                .putExtra("sms_body", body).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity = (MainActivity) startActivitySync(compose);
+            waitForIdleSync();
+            runChecked(() -> {
+                expect(!(boolean) get(activity, "locked"), "Unlock Pixel SMS before running the carrier test");
+                android.app.Dialog setup = (android.app.Dialog) get(activity, "glassDialog");
+                if (setup != null && setup.isShowing()) setup.dismiss();
+                View root = (View) get(activity, "root");
+                EditText field = root.findViewById(android.R.id.edit);
+                expect(field != null && body.contentEquals(field.getText()), "Test compose text did not appear");
+                View send = findDescription(root, "Send message");
+                expect(send != null && send.performClick(), "Send action was unavailable");
+                expect(get(activity, "pendingSms") != null, "Android did not accept the send request");
+            });
+            long deadline = SystemClock.uptimeMillis() + 90_000;
+            boolean accepted = false;
+            var shown = new java.util.concurrent.atomic.AtomicBoolean();
+            while (SystemClock.uptimeMillis() < deadline) {
+                try (var row = context.getContentResolver().query(Telephony.Sms.CONTENT_URI,
+                        new String[]{"type", "error_code"}, "body=?", new String[]{body}, null)) {
+                    if (row != null && row.moveToFirst()) {
+                        int type = row.getInt(0);
+                        if (type == Telephony.Sms.MESSAGE_TYPE_FAILED) {
+                            throw new AssertionError("Android recorded a failed SMS, error " + row.getInt(1));
+                        }
+                        accepted = type == Telephony.Sms.MESSAGE_TYPE_SENT;
+                    }
+                }
+                runChecked(() -> shown.set(hasLabel((View) get(activity, "root"), body)));
+                if (accepted && shown.get()) break;
+                SystemClock.sleep(160);
+            }
+            expect(accepted, "No positive SMS send result was recorded by Android");
+            expect(shown.get(), "The sent SMS did not appear in the conversation");
+            report.append("Success callback recorded in Android's Sent store and the outgoing bubble is visible.\n");
+            status = Activity.RESULT_OK;
+        } catch (Throwable failure) {
+            report.append("FAILED: ").append(failure).append('\n');
+        }
+        outcome.putString("stream", "\n" + report);
+        finish(status, outcome);
+    }
+
+    private static View findDescription(View view, String description) {
+        if (description.contentEquals(view.getContentDescription() == null ? "" : view.getContentDescription())) return view;
+        if (view instanceof ViewGroup group) {
+            for (int index = 0; index < group.getChildCount(); index++) {
+                View result = findDescription(group.getChildAt(index), description);
+                if (result != null) return result;
+            }
+        }
+        return null;
+    }
+
+    private void runChecked(Runnable work) {
+        var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        runOnMainSync(() -> {
+            try { work.run(); }
+            catch (Throwable error) { failure.set(error); }
+        });
+        if (failure.get() != null) throw new AssertionError(failure.get());
+    }
+
+    private void exerciseUi() {
+        Object conversations = get(activity, "conversations");
+        try {
+            set(activity, "conversations", conversations());
+            prefs.edit().putBoolean("autoFestival", false).putBoolean("otpCleanup", false)
+                .putBoolean("animation", false).putBoolean("liquidGlassDock", false).apply();
+            exerciseMatrix();
+            exerciseCalendar();
+            exerciseFilters();
+            exerciseOrganization();
+            exerciseCarrierOtp();
+            exerciseResponsiveLayout();
+            exerciseTrashAndSelection();
+            exerciseSettings();
+            exerciseFileImports();
+            exerciseTyping();
+            exerciseComposerRefresh();
+        } finally {
+            set(activity, "conversations", conversations);
+        }
+    }
+
+    private void exerciseMatrix() {
+        int[] icons = (int[]) get(null, "ICONS");
+        int themes = FestivalCalendar.HALLOWEEN + 1;
+        int count = 0;
+        Bitmap drawing = Bitmap.createBitmap(360, 780, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(drawing);
+        try {
+            for (int theme = 0; theme < themes; theme++) {
+                for (int icon = 0; icon < icons.length; icon++) {
+                    expect(context.getDrawable(icons[icon]) != null, "Missing icon art");
+                    for (boolean full : new boolean[]{false, true}) {
+                        prefs.edit().putInt("scene", theme).putInt("iconOverride", icon)
+                            .putBoolean("fullBackground", full).apply();
+                        render(0);
+                        expect((int) get(activity, "scene") == theme, "Wrong active theme");
+                        expect((int) invoke("activeIcon") == icon, "Wrong manual icon");
+                        View screen = (View) get(activity, "root");
+                        screen.measure(View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(780, View.MeasureSpec.EXACTLY));
+                        screen.layout(0, 0, 360, 780);
+                        screen.draw(canvas);
+                        count++;
+                    }
+                }
+            }
+        } finally {
+            drawing.recycle();
+        }
+        for (int icon = 0; icon < icons.length; icon++) {
+            FestivalReceiver.updateIcon(context, icon);
+            Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                .setPackage(context.getPackageName());
+            expect(context.getPackageManager().queryIntentActivities(launcher, 0).size() == 1,
+                "Launcher icon selection exposed more than one launcher entry");
+        }
+        report.append(count).append(" theme × icon × background combinations rendered, ")
+            .append(icons.length).append(" launcher selections.\n");
+    }
+
+    private void exerciseCalendar() {
+        expect(FestivalCalendar.festivalOn(LocalDate.of(2027, 10, 31)) == FestivalCalendar.HALLOWEEN, "Halloween date");
+        expect(FestivalCalendar.festivalOn(LocalDate.of(2027, 10, 29)) == FestivalCalendar.DIWALI, "Diwali date");
+        expect(FestivalCalendar.festivalOn(LocalDate.of(2027, 12, 25)) == FestivalCalendar.CHRISTMAS, "Christmas date");
+        expect(FestivalCalendar.festivalOn(LocalDate.of(2027, 1, 14)) == FestivalCalendar.BHOGI, "Bhogi date");
+        expect(FestivalCalendar.festivalOn(LocalDate.of(2027, 1, 15)) == FestivalCalendar.SANKRANTHI, "Sankranthi date");
+        expect(FestivalCalendar.festivalOn(LocalDate.of(2027, 1, 16)) == FestivalCalendar.KANUMA, "Kanuma date");
+        expect(FestivalCalendar.resolve(LocalDate.of(2027, 10, 31), 0, false, "") == 0, "Automatic off");
+        expect(FestivalCalendar.resolve(LocalDate.of(2027, 10, 31), 0, true, "2027-10-31") == 0, "Manual override");
+        expect(FestivalCalendar.resolve(LocalDate.of(2027, 10, 31), 0, true, "") == FestivalCalendar.HALLOWEEN,
+            "Automatic Halloween");
+        report.append("Festival dates, automatic mode and manual override.\n");
+    }
+
+    private void exerciseFilters() {
+        JSONArray data = (JSONArray) get(activity, "conversations");
+        JSONObject person = data.optJSONObject(0);
+        JSONObject otp = data.optJSONObject(1);
+        JSONObject update = data.optJSONObject(2);
+        JSONObject photo = data.optJSONObject(3);
+        JSONObject internet = data.optJSONObject(4);
+        JSONObject[] matches = {person, person, person, otp, person, photo, internet, update, person};
+        for (int i = 0; i < matches.length; i++) {
+            set(activity, "filter", i);
+            expect((boolean) invoke("inCategory", new Class<?>[]{JSONObject.class}, matches[i]), "Filter " + i);
+        }
+        set(activity, "filter", 3);
+        expect(!(boolean) invoke("inCategory", new Class<?>[]{JSONObject.class}, person), "Personal chat in OTP");
+        set(activity, "filter", 0);
+        for (String query : new String[]{"Ada Tester", "2025550147", "library tonight"}) {
+            set(activity, "query", query);
+            LinearLayout results = new LinearLayout(activity);
+            invoke("populateInbox", new Class<?>[]{LinearLayout.class}, results);
+            expect(hasLabel(results, "★  Ada Tester"), "Search did not match a fixture");
+            expect(!hasLabel(results, "Bank OTP"), "Search returned an unrelated fixture");
+        }
+        set(activity, "query", "");
+        for (int digits = 4; digits <= 8; digits++) {
+            String code = "1".repeat(digits);
+            expect(OtpCodes.find("Your verification code is " + code).equals(code), "OTP length " + digits);
+        }
+        expect(OtpCodes.find("Order 612345 was delivered").isEmpty(), "Order number mistaken for OTP");
+        report.append("Name, number and body search, nine filters, and 4–8 digit OTP detection.\n");
+    }
+
+    private void exerciseCarrierOtp() {
+        Object original = get(activity, "conversations");
+        try {
+            long now = System.currentTimeMillis();
+            JSONObject conversation = chat("Carrier OTP fixture", "Your verification code is 482619", "SMS", "", false)
+                .put("device", true).put("threadKey", "otp-qa");
+            JSONObject old = conversation.optJSONArray("messages").optJSONObject(0)
+                .put("receivedAt", now - 25 * 3_600_000L).put("smsId", 991);
+            JSONObject recent = new JSONObject().put("body", "Your verification code is 123456")
+                .put("receivedAt", now - 23 * 3_600_000L).put("smsId", 992);
+            conversation.optJSONArray("messages").put(recent);
+            prefs.edit().putBoolean("otpCleanup", true).apply();
+            set(activity, "conversations", new JSONArray().put(conversation));
+            invoke("cleanUp", new Class<?>[]{boolean.class}, false);
+            expect(old.optLong("deletedAt") > 0 && recent.optLong("deletedAt") == 0,
+                "Carrier OTP cutoff did not archive only the old code");
+            invoke("setMessageDeleted", new Class<?>[]{JSONObject.class, JSONObject.class, long.class}, conversation, old, 0L);
+            invoke("cleanUp", new Class<?>[]{boolean.class}, false);
+            expect(old.optLong("deletedAt") == 0, "Restored carrier OTP was immediately archived again");
+
+            JSONObject reloaded = new JSONObject(conversation.toString()).put("activity", now + 1);
+            invoke("putThreadFlag", new Class<?>[]{JSONObject.class, String.class, Object.class}, conversation, "deletedAt", now);
+            reloaded.getJSONArray("messages").put(new JSONObject().put("body", "New message").put("smsId", 993)
+                .put("receivedAt", now + 1));
+            invoke("applyDeviceFlags", new Class<?>[]{JSONObject.class}, reloaded);
+            expect(reloaded.optLong("deletedAt") == 0 && reloaded.getJSONArray("messages").getJSONObject(0).optLong("deletedAt") > 0 &&
+                reloaded.getJSONArray("messages").getJSONObject(2).optLong("deletedAt") == 0,
+                "A new carrier message was hidden by a previously archived conversation");
+            report.append("Carrier OTP cutoff, restored-code exemption, and new messages after thread deletion.\n");
+        } catch (org.json.JSONException error) { throw new AssertionError(error); }
+        finally {
+            prefs.edit().putBoolean("otpCleanup", false).apply();
+            set(activity, "conversations", original);
+        }
+    }
+
+    private void exerciseResponsiveLayout() {
+        android.graphics.Rect bounds = activity.getWindowManager().getCurrentWindowMetrics().getBounds();
+        var config = activity.getResources().getConfiguration();
+        int width = bounds.width();
+        int height = bounds.height();
+        for (int tab : new int[]{0, 1, 2, 3}) {
+            set(activity, "selectedChat", -1);
+            render(tab);
+            View root = (View) get(activity, "root");
+            View page = (View) get(activity, "page");
+            root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+            root.layout(0, 0, width, height);
+            expect(page.getWidth() > 0 && page.getWidth() <= width, "Tab overflowed the device width");
+            expect(Math.abs(page.getLeft() + page.getRight() - width - root.getPaddingLeft() + root.getPaddingRight()) < 6, "Tab was not centered");
+            if (config.screenWidthDp > 900) {
+                int cap = Math.round(activity.getResources().getDisplayMetrics().density * 820);
+                expect(page.getWidth() <= cap, "Tablet tab exceeded its readable width");
+            }
+        }
+        set(activity, "selectedChat", 0);
+        render(0);
+        View root = (View) get(activity, "root");
+        root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+        root.layout(0, 0, width, height);
+        View send = findDescription(root, "Send message");
+        expect(send != null && send.getWidth() > 0 && send.getHeight() > 0, "Conversation send action had no layout");
+        set(activity, "selectedChat", -1);
+        report.append("All tabs and composer fit at ").append(config.screenWidthDp).append(" × ")
+            .append(config.screenHeightDp).append(" dp.\n");
+    }
+
+    private void exerciseCarrierTrashProvider() {
+        expect(android.os.Build.MODEL.startsWith("sdk_gphone"), "Carrier deletion QA requires an isolated emulator");
+        expect(NativeMms.isDefault(context), "Carrier deletion QA requires the default SMS role");
+        var resolver = context.getContentResolver();
+        long now = System.currentTimeMillis();
+        String address = "+12025550188";
+        long thread = Telephony.Threads.getOrCreateThreadId(context, address);
+        var inserted = new java.util.ArrayList<android.net.Uri>();
+        try {
+            for (long time : new long[]{now - 10_000, now - 1_000, now + 1}) {
+                var values = new android.content.ContentValues();
+                values.put("thread_id", thread);
+                values.put("address", address);
+                values.put("body", "Synthetic carrier trash fixture");
+                values.put("date", time);
+                android.net.Uri uri = resolver.insert(Telephony.Sms.Inbox.CONTENT_URI, values);
+                expect(uri != null, "Could not create the emulator SMS fixture");
+                inserted.add(uri);
+            }
+            String key = Long.toString(thread);
+            long target = android.content.ContentUris.parseId(inserted.get(0));
+            long retained = android.content.ContentUris.parseId(inserted.get(1));
+            try {
+                JSONObject removed = new JSONObject().put(Long.toString(target), now - CarrierTrash.RETENTION - 1)
+                    .put(Long.toString(retained), now - CarrierTrash.RETENTION + 1_000);
+                JSONObject state = new JSONObject().put(key, new JSONObject().put("messages", removed));
+                var eligible = CarrierTrash.pending(state, now);
+                expect(eligible.size() == 1 && eligible.get(0).id() == target, "30-day retention selected the wrong SMS");
+                eligible.get(0).delete(resolver);
+                CarrierTrash.finish(state, eligible.get(0));
+                expect(!removed.has(Long.toString(target)) && removed.has(Long.toString(retained)),
+                    "Successful physical deletion left a stale tombstone");
+            } catch (org.json.JSONException error) { throw new AssertionError(error); }
+            expect(!rowExists(inserted.get(0)) && rowExists(inserted.get(1)) && rowExists(inserted.get(2)),
+                "Individual permanent delete removed the wrong message");
+            new CarrierTrash.Purge(key, 0, now, 0).delete(resolver);
+            expect(!rowExists(inserted.get(1)) && rowExists(inserted.get(2)),
+                "Conversation purge removed a newer message or left an older one");
+            var multimedia = new android.content.ContentValues();
+            multimedia.put("thread_id", thread);
+            multimedia.put("date", now / 1000);
+            multimedia.put("msg_box", 1);
+            multimedia.put("m_type", 132);
+            android.net.Uri mms = resolver.insert(Telephony.Mms.Inbox.CONTENT_URI, multimedia);
+            expect(mms != null, "Could not create the emulator MMS fixture");
+            inserted.add(mms);
+            long mmsId = android.content.ContentUris.parseId(mms);
+            var part = new android.content.ContentValues();
+            part.put("ct", "text/plain");
+            part.put("text", "Synthetic MMS attachment");
+            android.net.Uri partUri = resolver.insert(android.net.Uri.parse("content://mms/" + mmsId + "/part"), part);
+            expect(partUri != null && rowExists(partUri), "Could not create the emulator MMS part");
+            new CarrierTrash.Purge(key, -mmsId, now, 0).delete(resolver);
+            expect(!rowExists(mms) && !rowExists(partUri), "MMS purge left a message or attachment behind");
+            report.append("Verified SMS and MMS provider deletion, attachment cleanup, and preservation of newer arrivals.\n");
+        } finally {
+            for (android.net.Uri each : inserted) resolver.delete(each, null, null);
+        }
+    }
+
+    private boolean rowExists(android.net.Uri uri) {
+        try (var row = context.getContentResolver().query(uri, new String[]{"_id"}, null, null, null)) {
+            return row != null && row.moveToFirst();
+        }
+    }
+
+    private void exerciseOrganization() {
+        try {
+            JSONObject original = chat("Carrier fixture", "Hello", "SMS", "", false)
+                .put("device", true).put("threadKey", "pixel-qa")
+                .put("rawAddress", FIXTURE_SENDER);
+            JSONObject message = original.getJSONArray("messages").getJSONObject(0)
+                .put("smsId", 901).put("providerUnread", true);
+            String copy = original.toString();
+            invoke("applyDeviceFlags", new Class<?>[]{JSONObject.class}, original);
+            expect(original.optInt("unread") == 1, "Initial unread status");
+            invoke("markRead", new Class<?>[]{JSONObject.class}, original);
+            invoke("setMessageDeleted", new Class<?>[]{JSONObject.class, JSONObject.class, long.class},
+                original, message, System.currentTimeMillis());
+            invoke("putThreadFlag", new Class<?>[]{JSONObject.class, String.class, Object.class},
+                original, "deletedAt", System.currentTimeMillis());
+            JSONObject reloaded = new JSONObject(copy);
+            invoke("applyDeviceFlags", new Class<?>[]{JSONObject.class}, reloaded);
+            expect(reloaded.optLong("deletedAt") > 0, "Conversation delete did not persist");
+            expect(reloaded.getJSONArray("messages").getJSONObject(0).optLong("deletedAt") > 0,
+                "Message delete did not persist");
+            invoke("putThreadFlag", new Class<?>[]{JSONObject.class, String.class, Object.class},
+                original, "deletedAt", 0L);
+            invoke("setMessageDeleted", new Class<?>[]{JSONObject.class, JSONObject.class, long.class},
+                original, message, 0L);
+            reloaded = new JSONObject(copy);
+            invoke("applyDeviceFlags", new Class<?>[]{JSONObject.class}, reloaded);
+            expect(reloaded.optLong("deletedAt") == 0 && reloaded.optInt("unread") == 0 &&
+                reloaded.getJSONArray("messages").getJSONObject(0).optLong("deletedAt") == 0,
+                "Read state or restore failed");
+            report.append("Read state, message deletion and restoration, and conversation deletion and restoration.\n");
+        } catch (org.json.JSONException error) { throw new AssertionError(error); }
+    }
+
+    private void exerciseTrashAndSelection() {
+        try {
+            JSONArray original = (JSONArray) get(activity, "conversations");
+            JSONObject first = chat("Trash QA One", "Deleted text one", "SMS", "", false);
+            JSONObject second = chat("Trash QA Two", "Deleted text two", "SMS", "", false);
+            JSONObject active = chat("Organize QA", "Active", "SMS", "", true).put("pinned", true);
+            set(activity, "conversations", new JSONArray().put(first).put(second).put(active));
+            try {
+                first.put("deletedAt", System.currentTimeMillis());
+                second.getJSONArray("messages").getJSONObject(0).put("deletedAt", System.currentTimeMillis());
+                render(3);
+                clickLabel("Recently deleted");
+                clickDialogLabel("Trash QA Two");
+                expect(second.getJSONArray("messages").getJSONObject(0).optLong("deletedAt") > 0,
+                    "Opening trash preview restored the message");
+                clickDialogLabel("Back to recently deleted");
+                longPressDialogLabel("Trash QA One");
+                clickDialogLabel("Trash QA Two");
+                clickDialogLabel("Restore selected");
+                expect(first.optLong("deletedAt") == 0 && second.getJSONArray("messages").getJSONObject(0)
+                    .optLong("deletedAt") == 0, "Bulk restore did not restore both items");
+                first.put("deletedAt", System.currentTimeMillis());
+                second.getJSONArray("messages").getJSONObject(0).put("deletedAt", System.currentTimeMillis());
+                invoke("recentlyDeleted");
+                longPressDialogLabel("Trash QA One");
+                clickDialogLabel("Trash QA Two");
+                clickDialogLabel("Delete selected");
+                clickDialogLabel("Cancel");
+                expect(hasLabel(dialogContent(), "2 selected"), "Cancel lost bulk selection");
+                clickDialogLabel("Delete selected");
+                clickDialogLabel("Delete permanently");
+                JSONArray remaining = (JSONArray) get(activity, "conversations");
+                expect(remaining.length() == 2 && second.getJSONArray("messages").length() == 0,
+                    "Bulk delete did not remove just the selected entries");
+                ((android.app.Dialog) get(activity, "glassDialog")).dismiss();
+                int activeIndex = 1;
+                invoke("selectThread", new Class<?>[]{int.class}, activeIndex);
+                invoke("selectionActions");
+                clickDialogLabel("Unpin");
+                expect(!active.optBoolean("pinned"), "Unpin did not clear the flag");
+                invoke("selectThread", new Class<?>[]{int.class}, activeIndex);
+                invoke("selectionActions");
+                clickDialogLabel("Remove from favorites");
+                expect(!active.optBoolean("favorite"), "Unfavorite did not clear the flag");
+            } finally {
+                set(activity, "conversations", original);
+            }
+            report.append("Trash preview, bulk restore, cancel and bulk delete, Unpin and Remove from favorites.\n");
+        } catch (org.json.JSONException error) { throw new AssertionError(error); }
+    }
+
+    private View dialogContent() {
+        android.app.Dialog dialog = (android.app.Dialog) get(activity, "glassDialog");
+        return dialog.getWindow().getDecorView();
+    }
+
+    private void longPressDialogLabel(String label) {
+        View target = findLabel(dialogContent(), label);
+        while (target != null && !target.isLongClickable() && target.getParent() instanceof View parent) target = parent;
+        expect(target != null && target.performLongClick(), "Could not select trash item");
+    }
+
+    private void exerciseSettings() {
+        String[] names = {"Full background", "Liquid glass dock", "Animations", "Haptic feedback",
+            "Screen privacy", "OTP auto-delete"};
+        String[] keys = {"fullBackground", "liquidGlassDock", "animation", "haptics", "secure", "otpCleanup"};
+        for (int i = 0; i < names.length; i++) {
+            prefs.edit().putBoolean(keys[i], false).apply();
+            render(3);
+            clickLabel(names[i]);
+            expect(prefs.getBoolean(keys[i], false), "Setting did not turn on: " + names[i]);
+            if (keys[i].equals("secure")) {
+                expect((activity.getWindow().getAttributes().flags & 8192) != 0, "Screen privacy flag missing");
+            }
+            clickLabel(names[i]);
+            expect(!prefs.getBoolean(keys[i], true), "Setting did not turn off: " + names[i]);
+        }
+        String[] appearances = {"System", "Light", "Dark", "AMOLED"};
+        for (int i = 0; i < appearances.length; i++) {
+            clickLabel("Appearance");
+            clickDialogLabel(appearances[i]);
+            expect(prefs.getInt("mode", -1) == i, "Appearance " + appearances[i]);
+        }
+        for (String font : new String[]{"System", "Serif", "Mono"}) {
+            clickLabel("Fonts");
+            clickDialogLabel(font);
+            expect(prefs.getString("font", "").equals(font), "Font " + font);
+        }
+        if (context.getSystemService(android.app.KeyguardManager.class).isDeviceSecure()) {
+            clickLabel("App lock");
+            expect(prefs.getBoolean("lock", false) && (boolean) get(activity, "locked"), "App lock did not activate");
+            set(activity, "locked", false);
+            render(3);
+            clickLabel("App lock");
+            expect(!prefs.getBoolean("lock", true), "App lock setting did not turn off");
+            report.append("App lock on/off and locked state; credential entry excluded.\n");
+        }
+        render(2);
+        clickLabel("Automatic festivals");
+        expect(prefs.getBoolean("autoFestival", false), "Automatic festivals did not turn on");
+        clickLabel("Automatic festivals");
+        expect(!prefs.getBoolean("autoFestival", true), "Automatic festivals did not turn off");
+        for (String palette : (String[]) get(null, "PALETTES")) clickLabel(palette);
+        expect(prefs.getInt("palette", -1) == 9, "Palette selection");
+        clickLabel("Material You");
+        boolean dynamic = prefs.getBoolean("dynamic", false);
+        clickLabel("Material You");
+        expect(prefs.getBoolean("dynamic", false) != dynamic, "Material You toggle");
+        report.append("Six settings on/off, four appearances, three built-in fonts, ten palettes and Material You.\n");
+    }
+
+    private void exerciseFileImports() {
+        java.io.File current = new java.io.File(activity.getFilesDir(), "font");
+        byte[] old = null;
+        java.io.File theme = null;
+        try {
+            if (current.isFile()) old = java.nio.file.Files.readAllBytes(current.toPath());
+            java.io.File sample = new java.io.File("/system/fonts/Roboto-Regular.ttf");
+            if (sample.isFile()) {
+                invoke("onActivityResult", new Class<?>[]{int.class, int.class, Intent.class}, 2, Activity.RESULT_OK,
+                    new Intent().setData(android.net.Uri.fromFile(sample)));
+                expect("Custom".equals(prefs.getString("font", "")) && current.isFile(), "Custom font import");
+                report.append("Imported a local TTF through the custom-font flow.\n");
+            }
+            theme = java.io.File.createTempFile("pixel-theme-qa", ".json", activity.getCacheDir());
+            java.nio.file.Files.write(theme.toPath(), "{\"accent\":\"#7265AB\"}".getBytes(StandardCharsets.UTF_8));
+            invoke("onActivityResult", new Class<?>[]{int.class, int.class, Intent.class}, 3, Activity.RESULT_OK,
+                new Intent().setData(android.net.Uri.fromFile(theme)));
+            expect("#7265AB".equals(prefs.getString("accent", "")), "Theme import");
+            report.append("Imported a local community theme JSON.\n");
+        } catch (java.io.IOException error) {
+            throw new AssertionError(error);
+        } finally {
+            try {
+                if (old != null) java.nio.file.Files.write(current.toPath(), old);
+                else java.nio.file.Files.deleteIfExists(current.toPath());
+                if (theme != null) java.nio.file.Files.deleteIfExists(theme.toPath());
+            } catch (java.io.IOException error) { throw new AssertionError(error); }
+        }
+    }
+
+    private void exerciseTyping() {
+        set(activity, "selectedChat", 0);
+        render(0);
+        View root = (View) get(activity, "root");
+        EditText composer = root.findViewById(android.R.id.edit);
+        expect(composer != null && composer.getMaxLines() == 4, "Composer does not accept multiple lines");
+        composer.setText("First line\nSecond line");
+        expect("First line\nSecond line".equals(get(activity, "draftText")), "Typing did not update the draft");
+        set(activity, "draftText", "");
+        set(activity, "selectedChat", -1);
+        render(0);
+        report.append("Multiline typing and draft updates.\n");
+    }
+
+    private void exerciseVisibleKeyboard() throws Exception {
+        Object original = get(activity, "conversations");
+        JSONObject fixture = chat("Keyboard QA", "First message", "SMS", "", false)
+            .put("number", FIXTURE_SENDER).put("device", true).put("threadKey", "on-screen-keyboard-fixture");
+        JSONArray messages = fixture.getJSONArray("messages");
+        for (int i = 0; i < 30; i++) messages.put(new JSONObject().put("body", "Previous message " + i));
+        try {
+            runChecked(() -> {
+                set(activity, "conversations", new JSONArray().put(fixture));
+                set(activity, "selectedChat", 0);
+                render(0);
+            });
+            var wallpaperHeight = new java.util.concurrent.atomic.AtomicInteger();
+            awaitUi(() -> {
+                var root = (android.widget.FrameLayout) get(activity, "root");
+                if (root.getChildAt(0).getHeight() <= 0) return false;
+                wallpaperHeight.set(root.getChildAt(0).getHeight());
+                return true;
+            }, "The conversation wallpaper never laid out");
+            runChecked(() -> invoke("focusComposer"));
+            awaitUi(() -> {
+                View root = (View) get(activity, "root");
+                return root.getRootWindowInsets() != null &&
+                    root.getRootWindowInsets().isVisible(android.view.WindowInsets.Type.ime());
+            }, "The on-screen keyboard did not open");
+            String newest = "Newest outgoing keyboard fixture";
+            JSONObject refreshed = new JSONObject(fixture.toString());
+            refreshed.getJSONArray("messages").put(new JSONObject().put("body", newest).put("outgoing", true));
+            runChecked(() -> invoke("mergeDeviceSms", new Class<?>[]{java.util.List.class}, java.util.List.of(refreshed)));
+            awaitUi(() -> {
+                View root = (View) get(activity, "root");
+                if (root.getRootWindowInsets() == null ||
+                    !root.getRootWindowInsets().isVisible(android.view.WindowInsets.Type.ime())) return false;
+                View message = findLabel(root, newest);
+                if (message == null) return false;
+                android.graphics.Rect visible = new android.graphics.Rect();
+                android.graphics.Rect viewport = new android.graphics.Rect();
+                var scroll = (android.widget.ScrollView) get(activity, "conversationScroll");
+                return message.getGlobalVisibleRect(visible) && scroll.getGlobalVisibleRect(viewport) &&
+                    visible.height() == message.getHeight() && visible.bottom <= viewport.bottom;
+            }, "The newest message was hidden while the on-screen keyboard was visible");
+            runChecked(() -> {
+                var root = (android.widget.FrameLayout) get(activity, "root");
+                expect(root.getChildAt(0).getHeight() == wallpaperHeight.get(),
+                    "The keyboard changed the wallpaper height");
+            });
+            report.append("Newest outgoing message visible and wallpaper height stable with the on-screen keyboard open.\n");
+        } finally {
+            runChecked(() -> {
+                invoke("hideKeyboard");
+                set(activity, "conversations", original);
+                set(activity, "selectedChat", -1);
+                render(0);
+            });
+        }
+    }
+
+    private void awaitUi(java.util.function.BooleanSupplier condition, String failure) {
+        var matched = new java.util.concurrent.atomic.AtomicBoolean();
+        long deadline = SystemClock.uptimeMillis() + 8_000;
+        do {
+            runChecked(() -> matched.set(condition.getAsBoolean()));
+            if (matched.get()) return;
+            SystemClock.sleep(120);
+        } while (SystemClock.uptimeMillis() < deadline);
+        throw new AssertionError(failure);
+    }
+
+    private void exerciseComposerRefresh() {
+        try {
+            JSONObject chat = chat("Keyboard layout fixture", "A previous message", "SMS", "", false)
+                .put("device", true).put("threadKey", "keyboard-fixture").put("number", FIXTURE_SENDER);
+            set(activity, "conversations", new JSONArray().put(chat));
+            set(activity, "selectedChat", 0);
+            render(0);
+            View root = (View) get(activity, "root");
+            EditText composer = root.findViewById(android.R.id.edit);
+            var viewport = (android.widget.ScrollView) get(activity, "conversationScroll");
+            root.measure(View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(530, View.MeasureSpec.EXACTLY));
+            root.layout(0, 0, 360, 530);
+            expect(((android.widget.FrameLayout.LayoutParams) viewport.getLayoutParams()).bottomMargin > 0,
+                "The conversation viewport overlaps the composer");
+            composer.setText("Typing while Android updates the inbox");
+            JSONObject refreshed = new JSONObject(chat.toString());
+            refreshed.getJSONArray("messages").put(new JSONObject().put("body", "A newly sent message")
+                .put("outgoing", true));
+            invoke("mergeDeviceSms", new Class<?>[]{java.util.List.class}, java.util.List.of(refreshed));
+            expect(root == get(activity, "root") && composer == root.findViewById(android.R.id.edit) &&
+                composer.getText().toString().equals("Typing while Android updates the inbox"),
+                "A provider update replaced the composer or discarded the draft");
+            expect(hasLabel(viewport, "A newly sent message"), "Refreshed message was not added to the viewport");
+            report.append("Conversation refresh retains the composer and fits the message viewport above it.\n");
+        } catch (org.json.JSONException error) { throw new AssertionError(error); }
+        finally {
+            set(activity, "draftText", "");
+            set(activity, "selectedChat", -1);
+        }
+    }
+
+    private void exerciseModernEmoji() {
+        var emoji = androidx.emoji2.text.EmojiCompat.get();
+        var loadError = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        emoji.registerInitCallback(new androidx.emoji2.text.EmojiCompat.InitCallback() {
+            @Override public void onFailed(Throwable error) { loadError.set(error); }
+        });
+        awaitUi(() -> {
+            if (loadError.get() != null) throw new AssertionError("Could not load the bundled emoji font", loadError.get());
+            return emoji.getLoadState() == androidx.emoji2.text.EmojiCompat.LOAD_STATE_SUCCEEDED;
+        }, "The bundled emoji font did not load");
+        for (String sample : new String[]{"🫩", "🐦‍🔥", "👩🏽‍🦽‍➡️", "🩷"}) {
+            var rendered = androidx.emoji2.text.EmojiCompat.get().process(sample, 0, sample.length(),
+                Integer.MAX_VALUE, androidx.emoji2.text.EmojiCompat.REPLACE_STRATEGY_ALL);
+            boolean fullSpan = false;
+            if (rendered instanceof android.text.Spanned spans) {
+                var parts = spans.getSpans(0, spans.length(), androidx.emoji2.text.EmojiSpan.class);
+                fullSpan = parts.length == 1 && spans.getSpanStart(parts[0]) == 0 &&
+                    spans.getSpanEnd(parts[0]) == sample.length();
+            }
+            boolean platformGlyph = new android.text.TextPaint().hasGlyph(sample);
+            expect(sample.contentEquals(rendered) && (fullSpan || platformGlyph),
+                "Emoji sequence was split or missing: " + sample);
+        }
+        report.append("Four modern emoji sequences render without changing the message text.\n");
+    }
+
+    private void exerciseNotificationProfile() {
+        Bitmap portrait = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888);
+        portrait.eraseColor(0xff9d71cc);
+        var profile = new SmsNotifications.ContactProfile("Test contact", portrait);
+        Notification notice = SmsNotifications.build(context, FIXTURE_SENDER, "Hello", System.currentTimeMillis(), profile);
+        var messages = Notification.MessagingStyle.Message.getMessagesFromBundleArray(
+            notice.extras.getParcelableArray(Notification.EXTRA_MESSAGES));
+        expect(messages.size() == 1 && "Test contact".contentEquals(messages.get(0).getSenderPerson().getName()) &&
+            messages.get(0).getSenderPerson().getIcon() != null, "Saved contact photo and name were missing");
+        prefs.edit().putBoolean("lock", true).apply();
+        try {
+            Notification hidden = SmsNotifications.build(context, FIXTURE_SENDER, "Hello", System.currentTimeMillis(), profile);
+            expect("Pixel SMS".contentEquals(hidden.extras.getCharSequence(Notification.EXTRA_TITLE)) &&
+                hidden.getLargeIcon() == null && !hidden.extras.containsKey(Notification.EXTRA_MESSAGES),
+                "App lock exposed the saved contact");
+        } finally {
+            prefs.edit().putBoolean("lock", false).apply();
+        }
+        report.append("Notification contact name, photo and app-lock privacy.\n");
+    }
+
+    private void exerciseNotifications() throws Exception {
+        expect(SmsNotifications.canReceive(context), "Notification test needs SMS and notification permission");
+        runChecked(() -> {
+            prefs.edit().putBoolean(SmsNotifications.ENABLED, false).putBoolean("lock", false).apply();
+            render(3);
+            clickLabel("SMS notifications");
+            clickDialogLabel("Enable SMS alerts");
+            expect(prefs.getBoolean(SmsNotifications.ENABLED, false), "SMS notifications toggle");
+            if (context.getSystemService(NotificationManager.class).getActiveNotifications().length == 0) {
+                clickLabel("SMS notifications");
+                clickDialogLabel("Turn off SMS alerts");
+                expect(!prefs.getBoolean(SmsNotifications.ENABLED, true), "SMS notifications did not turn off");
+                clickLabel("SMS notifications");
+                clickDialogLabel("Enable SMS alerts");
+            }
+        });
+        var previousClip = new java.util.concurrent.atomic.AtomicReference<android.content.ClipData>();
+        runChecked(() -> previousClip.set(context.getSystemService(ClipboardManager.class).getPrimaryClip()));
+        String code = "482619";
+        postFixture("Your OTP is " + code);
+        Notification otp = awaitNotification("Copy OTP");
+        expect(hasAction(otp, "Copy OTP") && hasAction(otp, "Mark as read"), "OTP actions missing");
+        expect(!otp.extras.getCharSequence(Notification.EXTRA_TEXT, "").toString().contains(code),
+            "OTP exposed in notification text");
+        otp.actions[0].actionIntent.send();
+        SystemClock.sleep(700);
+        waitForIdleSync();
+        runChecked(() -> {
+            var clip = context.getSystemService(ClipboardManager.class).getPrimaryClip();
+            expect(clip != null && code.contentEquals(clip.getItemAt(0).getText()), "Copy OTP did not reach clipboard");
+            expect(clip.getDescription().getExtras().getBoolean("android.content.extra.IS_SENSITIVE"),
+                "OTP clipboard preview was not hidden");
+        });
+        runChecked(() -> {
+            var clipboard = context.getSystemService(ClipboardManager.class);
+            var prior = previousClip.get();
+            if (prior == null) clipboard.clearPrimaryClip();
+            else clipboard.setPrimaryClip(prior);
+        });
+        SmsNotifications.cancel(context, FIXTURE_SENDER);
+        postFixture("Notification QA message");
+        Notification normal = awaitNotification("Reply");
+        expect(hasAction(normal, "Reply") && hasAction(normal, "Mark as read"), "Normal actions missing");
+        for (Notification.Action action : normal.actions) {
+            if ("Mark as read".contentEquals(action.title)) action.actionIntent.send();
+        }
+        SystemClock.sleep(350);
+        boolean present = java.util.Arrays.stream(context.getSystemService(NotificationManager.class).getActiveNotifications())
+            .anyMatch(item -> FIXTURE_SENDER.equals(item.getTag()));
+        expect(!present, "Mark as read did not dismiss the notification");
+        report.append("SMS notification fixture, OTP copy and privacy, Reply action and Mark as read.\n");
+    }
+
+    private void postFixture(String body) {
+        if (NativeMms.isDefault(context)) {
+            SmsNotifications.post(context, FIXTURE_SENDER, body, System.currentTimeMillis());
+        } else {
+            Intent received = new Intent(Telephony.Sms.Intents.SMS_RECEIVED_ACTION)
+                .putExtra("format", "3gpp").putExtra("pdus", new Object[]{pdu(body)});
+            new IncomingSmsReceiver().onReceive(context, received);
+        }
+    }
+
+    private Notification awaitNotification(String action) {
+        long deadline = SystemClock.uptimeMillis() + 3000;
+        do {
+            for (var item : context.getSystemService(NotificationManager.class).getActiveNotifications()) {
+                if (FIXTURE_SENDER.equals(item.getTag()) && hasAction(item.getNotification(), action)) {
+                    return item.getNotification();
+                }
+            }
+            SystemClock.sleep(80);
+        } while (SystemClock.uptimeMillis() < deadline);
+        throw new AssertionError("Notification action missing: " + action);
+    }
+
+    private static boolean hasAction(Notification notification, String title) {
+        if (notification.actions == null) return false;
+        for (Notification.Action action : notification.actions) if (title.contentEquals(action.title)) return true;
+        return false;
+    }
+
+    private static byte[] pdu(String text) {
+        byte[] body = text.getBytes(StandardCharsets.UTF_16BE);
+        byte[] header = {0, 0, 11, (byte) 0x91, 0x21, 0x20, 0x55, 0x05, 0x41, (byte) 0xf7,
+            0, 8, 0x62, 0x11, 0x03, 0x71, 0, 0, 0, (byte) body.length};
+        byte[] message = java.util.Arrays.copyOf(header, header.length + body.length);
+        System.arraycopy(body, 0, message, header.length, body.length);
+        return message;
+    }
+
+    private static JSONArray conversations() {
+        return new JSONArray().put(chat("Ada Tester", "Meet at the library tonight", "SMS", "Personal", true))
+            .put(chat("Bank OTP", "Your OTP is 482619", "SMS", "OTP", false))
+            .put(chat("Update Bot", "Order delivered", "SMS", "Updates", false))
+            .put(chat("Photo chat", "A photo", "MMS", "Personal", false))
+            .put(chat("Internet chat", "Hello", "Internet", "Personal", false));
+    }
+
+    private static JSONObject chat(String name, String body, String transport, String category, boolean favorite) {
+        try {
+            return new JSONObject().put("name", name).put("number", favorite ? FIXTURE_SENDER : "")
+                .put("transport", transport).put("category", category).put("favorite", favorite)
+                .put("unread", favorite ? 1 : 0).put("messages", new JSONArray().put(new JSONObject().put("body", body)
+                    .put("receivedAt", System.currentTimeMillis())));
+        } catch (org.json.JSONException error) { throw new AssertionError(error); }
+    }
+
+    private void render(int tab) {
+        set(activity, "tab", tab);
+        invoke("render");
+    }
+
+    private void clickLabel(String label) { click((View) get(activity, "root"), label); }
+
+    private void clickDialogLabel(String label) {
+        android.app.Dialog dialog = (android.app.Dialog) get(activity, "glassDialog");
+        click(dialog.getWindow().getDecorView(), label);
+    }
+
+    private static void click(View root, String label) {
+        View target = findLabel(root, label);
+        expect(target != null, "Missing setting: " + label);
+        while (!target.isClickable() && target.getParent() instanceof View parent) target = parent;
+        expect(target.performClick(), "Unable to choose " + label);
+    }
+
+    private static boolean hasLabel(View view, String label) { return findLabel(view, label) != null; }
+
+    private static View findLabel(View view, String label) {
+        if (view instanceof TextView text && label.contentEquals(text.getText())) return text;
+        if (view instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View found = findLabel(group.getChildAt(i), label);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private void restorePreferences() {
+        var editor = prefs.edit();
+        for (String key : new String[]{"lock", "autoFestival", "otpCleanup", "animation", "liquidGlassDock",
+            "scene", "iconOverride", "fullBackground", "haptics", "secure", "mode", "font", "accent", "palette",
+            "dynamic", "festivalOverrideDay", "deviceSmsState", "smsSetupSeen", "conversations", SmsNotifications.ENABLED}) {
+            Object value = baseline.get(key);
+            if (value instanceof Boolean flag) editor.putBoolean(key, flag);
+            else if (value instanceof Integer number) editor.putInt(key, number);
+            else if (value instanceof String text) editor.putString(key, text);
+            else editor.remove(key);
+        }
+        editor.commit();
+    }
+
+    private Object invoke(String name) { return invoke(name, new Class<?>[0]); }
+
+    private Object invoke(String name, Class<?>[] types, Object... values) {
+        try {
+            Method method = MainActivity.class.getDeclaredMethod(name, types);
+            method.setAccessible(true);
+            return method.invoke(activity, values);
+        } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
+    }
+
+    private static Object get(Object target, String name) {
+        try { return field(name).get(target); }
+        catch (ReflectiveOperationException error) { throw new AssertionError(error); }
+    }
+
+    private static void set(Object target, String name, Object value) {
+        try { field(name).set(target, value); }
+        catch (ReflectiveOperationException error) { throw new AssertionError(error); }
+    }
+
+    private static Field field(String name) throws ReflectiveOperationException {
+        Field field = MainActivity.class.getDeclaredField(name);
+        field.setAccessible(true);
+        return field;
+    }
+
+    private static void expect(boolean valid, String message) {
+        if (!valid) throw new AssertionError(message);
+    }
+}

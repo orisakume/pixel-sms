@@ -1,0 +1,87 @@
+package com.pixelsms.app;
+
+import android.app.AlarmManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.ArrayList;
+
+public final class FestivalReceiver extends BroadcastReceiver {
+    private static final String[] ALIASES = {".Pixel", ".Midnight", ".Diwali", ".Christmas", ".Sankranthi",
+        ".Opal", ".Bhogi", ".Kanuma", ".Sakura", ".DiwaliDiyas", ".SankranthiHarvest",
+        ".KanumaCattle", ".SankranthiKites", ".ChristmasSnowman", ".SakuraCollection", ".Holi", ".Halloween"};
+
+    @Override public void onReceive(Context context, Intent intent) {
+        SharedPreferences prefs = context.getSharedPreferences("pixel", Context.MODE_PRIVATE);
+        refresh(context, prefs);
+    }
+
+    static int scene(SharedPreferences prefs, LocalDate day) {
+        return FestivalCalendar.resolve(day, prefs.getInt("scene", 1), prefs.getBoolean("autoFestival", true),
+            prefs.getString("festivalOverrideDay", ""));
+    }
+
+    static int icon(SharedPreferences prefs, int scene) {
+        int override = prefs.getInt("iconOverride", -1);
+        if (override >= 0 && override < ALIASES.length) return override;
+        return switch (scene) {
+            case 2 -> 8;
+            case FestivalCalendar.DIWALI -> 2;
+            case FestivalCalendar.CHRISTMAS -> 3;
+            case FestivalCalendar.SANKRANTHI -> 4;
+            case FestivalCalendar.BHOGI -> 6;
+            case FestivalCalendar.KANUMA -> 7;
+            case FestivalCalendar.HALLOWEEN -> 16;
+            default -> prefs.getInt("baseIcon", prefs.getBoolean("midnight", false) ? 1 : 0);
+        };
+    }
+
+    static void refresh(Context context, SharedPreferences prefs) {
+        LocalDate today = LocalDate.now();
+        updateIcon(context, icon(prefs, scene(prefs, today)));
+        AlarmManager manager = context.getSystemService(AlarmManager.class);
+        if (manager == null) return;
+        PendingIntent operation = PendingIntent.getBroadcast(context, 0, new Intent(context, FestivalReceiver.class),
+            PendingIntent.FLAG_IMMUTABLE);
+        if (!prefs.getBoolean("autoFestival", true)) {
+            manager.cancel(operation);
+            return;
+        }
+        long next = FestivalCalendar.nextChange(today).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        manager.set(AlarmManager.RTC, next, operation);
+    }
+
+    static void updateIcon(Context context, int keep) {
+        PackageManager manager = context.getPackageManager();
+        int flags = PackageManager.DONT_KILL_APP;
+        if (Build.VERSION.SDK_INT >= 33) {
+            var updates = new ArrayList<PackageManager.ComponentEnabledSetting>();
+            for (int i = 0; i < ALIASES.length; i++) {
+                ComponentName component = new ComponentName(context, context.getPackageName() + ALIASES[i]);
+                int state = enabledState(i == keep);
+                if (manager.getComponentEnabledSetting(component) != state) {
+                    updates.add(new PackageManager.ComponentEnabledSetting(component, state, flags));
+                }
+            }
+            if (!updates.isEmpty()) manager.setComponentEnabledSettings(updates);
+        } else {
+            for (int i = 0; i < ALIASES.length; i++) {
+                int index = (keep + i) % ALIASES.length;
+                ComponentName component = new ComponentName(context, context.getPackageName() + ALIASES[index]);
+                int state = enabledState(index == keep);
+                if (manager.getComponentEnabledSetting(component) != state) manager.setComponentEnabledSetting(component, state, flags);
+            }
+        }
+    }
+
+    private static int enabledState(boolean enabled) {
+        return enabled ? PackageManager.COMPONENT_ENABLED_STATE_ENABLED : PackageManager.COMPONENT_ENABLED_STATE_DISABLED;
+    }
+}

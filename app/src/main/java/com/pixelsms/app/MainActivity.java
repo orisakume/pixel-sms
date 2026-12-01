@@ -1,0 +1,3552 @@
+package com.pixelsms.app;
+
+import android.animation.ValueAnimator;
+import android.app.Activity;
+import android.app.Dialog;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.widget.HorizontalScrollView;
+import android.app.KeyguardManager;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.File;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.util.Locale;
+
+public final class MainActivity extends Activity {
+    private static final String[] PALETTES = {
+        "Orchid", "Iris", "Rose", "Berry", "Lagoon", "Sky", "Mint", "Amber", "Clay", "Slate"
+    };
+    private static final String[] COLORS = {
+        "#B95BF2", "#8B82F8", "#E66E9F", "#CB63DA", "#46BDBA",
+        "#59A9EF", "#70C894", "#E9AC57", "#E88371", "#929FBF"
+    };
+    private static final String[] WALLPAPERS = {"Purple Night", "Mountain", "Cherry Blossom"};
+    private static final String[] FESTIVALS = {"Diwali", "Christmas", "Sankranthi", "Bhogi", "Kanuma", "Halloween"};
+    private static final Object ACTION_GRID_ROW = new Object();
+    private static final String[] FILTERS = {"All", "Unread", "Personal", "OTP", "SMS", "MMS", "Internet", "Updates", "Favorites"};
+    private static final String[] THEME_ACCENTS = {"#B95BF2", "#8199EF", "#F17FB9", "#F4A24F", "#60C4A5", "#67C4EE", "#FFA859", "#D892DA", "#F4A35F"};
+    private static final String[] LIGHT_PAPERS = {
+        "#F9F4FF", "#F2F7FF", "#FFF3F8", "#FFF5E8", "#F3FAF7", "#FFF7E9", "#FFF0E3", "#FFF2FA", "#FFF2E6"
+    };
+    private static final String[] LIGHT_INKS = {
+        "#2C1944", "#172D48", "#472139", "#462814", "#163C36", "#283A51", "#522D24", "#432645", "#422940"
+    };
+    private static final int[] ICONS = {R.drawable.logo, R.drawable.logo_dark, R.drawable.art_diwali,
+        R.drawable.art_christmas, R.drawable.art_sankranthi, R.drawable.logo_opal, R.drawable.logo_bhogi,
+        R.drawable.art_kanuma, R.drawable.art_sakura, R.drawable.collection_diwali, R.drawable.collection_harvest,
+        R.drawable.collection_kanuma, R.drawable.collection_kites, R.drawable.collection_christmas,
+        R.drawable.collection_sakura, R.drawable.collection_holi, R.drawable.logo_halloween};
+    private static final String[] ICON_NAMES = {"Pixel", "Midnight", "Diwali", "Christmas", "Sankranthi",
+        "Opal", "Bhogi", "Kanuma", "Cherry Blossom", "Diwali · Diyas", "Sankranthi · Harvest pot",
+        "Kanuma · Cattle", "Sankranthi · Kite and drum", "Christmas · Snowman",
+        "Cherry Blossom · Sakura", "Holi", "Halloween"};
+    private static final String[] FESTIVAL_MARKS = {"🪔", "✦", "🪁", "✦", "✿", "🎃"};
+    private static final String[] TABS = {"Messages", "People", "Themes", "Settings"};
+    private static final String[] SYMBOLS = {"chat", "people", "grid", "settings"};
+    private static final int PICK_WALLPAPER = 1, PICK_FONT = 2, PICK_THEME = 3, UNLOCK = 4, PICK_IMAGE = 5, PICK_CONTACT = 6, SIM_PERMISSION = 7, SMS_PERMISSION = 8;
+    private SharedPreferences prefs;
+    private JSONArray conversations;
+    private FrameLayout root;
+    private LinearLayout page;
+    private View inboxDockContent;
+    private View idleAnimationPage;
+    private final Runnable cacheIdleAnimationPage = () -> {
+        View idle = idleAnimationPage;
+        if (idle == null || !idle.isAttachedToWindow() || !idle.isHardwareAccelerated()) return;
+        if ((long) idle.getWidth() * idle.getHeight() <= 3_000_000) {
+            idle.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        }
+    };
+    private int tab, previousTab = -1, selectedChat = -1, filter, scene, festival;
+    private static final long DAY = 86_400_000L;
+    private final java.util.Set<Integer> selectedThreads = new java.util.LinkedHashSet<>();
+    private boolean searching, openingConversation;
+    private String attachment = "";
+    private static final String READ_SMS = android.Manifest.permission.READ_SMS;
+    private final java.util.concurrent.ExecutorService smsWorker = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final android.database.ContentObserver smsChanges = new android.database.ContentObserver(
+        new android.os.Handler(android.os.Looper.getMainLooper())) {
+        @Override public void onChange(boolean selfChange) { loadDeviceSms(); }
+    };
+    private String notificationSender;
+    private final SharedPreferences.OnSharedPreferenceChangeListener notificationReads = this::refreshNotificationRead;
+    private boolean observingSms, smsLoading, smsReloadRequested;
+    private volatile int smsGeneration;
+    private JSONObject deviceState = new JSONObject();
+    private boolean purgingCarrierTrash;
+    private long retryCarrierTrashAt;
+    private final Runnable checkTrashAfterDelay = this::checkTrashDeadline;
+    private final android.content.BroadcastReceiver dateChanges = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(android.content.Context context, Intent intent) {
+            refreshFestival();
+        }
+    };
+    private static final int CONTACTS_PERMISSION = 9;
+    private static final int SMS_ALERT_PERMISSION = 10;
+    private static final int SMS_SETUP_PERMISSION = 11;
+    private SharedPreferences sendResults;
+    private PendingSms pendingSms;
+    private long pendingSmsRowId;
+    private LinearLayout conversationBubbles;
+    private ScrollView conversationScroll;
+    private boolean pinConversationTail;
+    private final SharedPreferences.OnSharedPreferenceChangeListener sendResultListener = this::updateSendResult;
+
+    private record PendingSms(String id, String number, String body, String photo, long startedAt) {}
+    private static final int DEFAULT_SMS_ROLE = 32;
+    private Intent composeIntent;
+    private static final String READ_CONTACTS = android.Manifest.permission.READ_CONTACTS;
+    private final java.util.concurrent.ExecutorService contactWorker = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final android.os.Handler contactHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private Runnable queuedContactSearch, contactsPermissionResult;
+    private android.os.CancellationSignal contactSignal;
+
+    private record Recipient(String name, String number) {}
+    private String draftText = "";
+    private record RotationState(JSONArray conversations, int openChat, boolean unlocked) {}
+    private Dialog glassDialog;
+    private int background, panel, ink, muted, accent, bright;
+    private boolean dark, locked, authenticating, picking;
+    private String query = "";
+    private Typeface face = Typeface.DEFAULT;
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        androidx.emoji2.text.EmojiCompat.init(new androidx.emoji2.bundled.BundledEmojiCompatConfig(this)
+            .setMetadataLoadStrategy(androidx.emoji2.text.EmojiCompat.LOAD_STRATEGY_MANUAL));
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
+        }
+        prefs = getSharedPreferences("pixel", MODE_PRIVATE);
+        sendResults = getSharedPreferences(NativeSms.RESULTS, MODE_PRIVATE);
+        RotationState rotation = getLastNonConfigurationInstance() instanceof RotationState prior ? prior : null;
+        if (rotation != null) conversations = rotation.conversations();
+        else {
+            try { conversations = new JSONArray(prefs.getString("conversations", "[]")); }
+            catch (org.json.JSONException ignored) { conversations = new JSONArray(); }
+        }
+        try { deviceState = new JSONObject(prefs.getString("deviceSmsState", "{}")); }
+        catch (org.json.JSONException ignored) { deviceState = new JSONObject(); }
+        if (!prefs.getBoolean("demoRemoved", false)) removeDemoMessages();
+        if (state != null) {
+            tab = state.getInt("tab");
+            selectedChat = rotation == null ? state.getInt("chat", -1) : rotation.openChat();
+            if (selectedChat >= conversations.length()) selectedChat = -1;
+            filter = state.getInt("filter");
+            query = state.getString("query", "");
+            searching = state.getBoolean("searching");
+            draftText = state.getString("draft", "");
+            picking = state.getBoolean("picking");
+            String sendId = state.getString("sendId");
+            pendingSmsRowId = state.getLong("sendRowId");
+            if (sendId != null) pendingSms = new PendingSms(sendId, state.getString("sendNumber", ""),
+                state.getString("sendBody", ""), state.getString("sendPhoto", ""),
+                state.getLong("sendStartedAt", System.currentTimeMillis()));
+        }
+        locked = prefs.getBoolean("lock", false) && (rotation == null || !rotation.unlocked());
+        attachment = state == null ? "" : state.getString("attachment", "");
+        cleanUp(state == null);
+        render();
+        if (state == null) handleLaunch(getIntent());
+        new android.os.Handler(getMainLooper()).post(() -> androidx.emoji2.text.EmojiCompat.get().load());
+    }
+
+    @Override public Object onRetainNonConfigurationInstance() {
+        return new RotationState(conversations, selectedChat, !locked);
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putInt("tab", tab);
+        state.putInt("chat", selectedChat >= 0 && !deviceChat(conversations.optJSONObject(selectedChat)) ? selectedChat : -1);
+        state.putInt("filter", filter);
+        state.putString("query", query);
+        state.putBoolean("searching", searching);
+        state.putString("draft", draftText);
+        state.putString("attachment", attachment);
+        state.putBoolean("picking", picking);
+        if (pendingSms != null) {
+            state.putString("sendId", pendingSms.id());
+            state.putString("sendNumber", pendingSms.number());
+            state.putString("sendBody", pendingSms.body());
+            state.putString("sendPhoto", pendingSms.photo());
+            state.putLong("sendStartedAt", pendingSms.startedAt());
+            state.putLong("sendRowId", pendingSmsRowId);
+        }
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        handleLaunch(intent);
+    }
+
+    private void handleLaunch(Intent intent) {
+        if (Intent.ACTION_SENDTO.equals(intent.getAction())) {
+            composeIntent = intent;
+            openExternalComposer();
+        } else openFromNotification(intent);
+    }
+
+    private void openExternalComposer() {
+        if (composeIntent == null || locked) return;
+        Intent intent = composeIntent;
+        composeIntent = null;
+        Uri target = intent.getData();
+        if (target == null || target.getSchemeSpecificPart() == null ||
+            !java.util.Set.of("sms", "smsto", "mms", "mmsto").contains(String.valueOf(target.getScheme()))) return;
+        String recipient = target.getSchemeSpecificPart().split("[?]", 2)[0];
+        String number = recipient.matches("[+]?[0-9() .-]+") ? phoneNumber(recipient) : "";
+        if (number.isEmpty()) {
+            tab = 0;
+            compose();
+            return;
+        }
+        openRecipient(savedSmsName(number), number);
+        String body = intent.getStringExtra("sms_body");
+        if (body == null) body = intent.getStringExtra(Intent.EXTRA_TEXT);
+        EditText field = root.findViewById(android.R.id.edit);
+        if (body != null && field != null) field.setText(body);
+        focusComposer();
+    }
+
+    private void openFromNotification(Intent intent) {
+        Uri destination = intent.getData();
+        if (destination == null || !"pixelsms".equals(destination.getScheme()) ||
+            !"open".equals(destination.getAuthority())) return;
+        notificationSender = destination.getLastPathSegment();
+        openNotifiedConversation();
+    }
+
+    private boolean openNotifiedConversation() {
+        if (notificationSender == null || locked) return false;
+        for (int i = 0; i < conversations.length(); i++) {
+            JSONObject chat = conversations.optJSONObject(i);
+            if (!deleted(chat) && notificationSender.equals(chat.optString("rawAddress"))) {
+                notificationSender = null;
+                openChat(i);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        CarrierMaintenance.opened();
+        try { deviceState = new JSONObject(prefs.getString("deviceSmsState", "{}")); }
+        catch (org.json.JSONException ignored) { deviceState = new JSONObject(); }
+        CarrierMaintenance.schedule(this);
+        android.content.IntentFilter filter = new android.content.IntentFilter(Intent.ACTION_DATE_CHANGED);
+        filter.addAction(Intent.ACTION_TIME_CHANGED);
+        filter.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+        if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(dateChanges, filter, RECEIVER_NOT_EXPORTED);
+        else registerReceiver(dateChanges, filter);
+        refreshFestival();
+        prefs.registerOnSharedPreferenceChangeListener(notificationReads);
+        sendResults.registerOnSharedPreferenceChangeListener(sendResultListener);
+        connectDeviceSms();
+        if (pendingSms != null) updateSendResult(sendResults, pendingSms.id());
+        if (pendingSms != null) watchSendTimeout(pendingSms);
+        if (!locked && !prefs.getBoolean("smsSetupSeen", false)) root.post(this::showSmsSetup);
+    }
+
+    private void refreshFestival() {
+        FestivalReceiver.refresh(this, prefs);
+        int next = FestivalReceiver.scene(prefs, java.time.LocalDate.now());
+        if (next != scene && (glassDialog == null || !glassDialog.isShowing())) render();
+    }
+
+    @Override protected void onStop() {
+        CarrierMaintenance.closed();
+        unregisterReceiver(dateChanges);
+        prefs.unregisterOnSharedPreferenceChangeListener(notificationReads);
+        sendResults.unregisterOnSharedPreferenceChangeListener(sendResultListener);
+        smsGeneration++;
+        smsLoading = false;
+        smsReloadRequested = false;
+        contactHandler.removeCallbacks(checkTrashAfterDelay);
+        if (observingSms) {
+            getContentResolver().unregisterContentObserver(smsChanges);
+            observingSms = false;
+        }
+        super.onStop();
+        if (prefs.getBoolean("lock", false) && !isChangingConfigurations() && !authenticating && !picking) {
+            if (glassDialog != null) glassDialog.dismiss();
+            locked = true;
+            render();
+        }
+    }
+
+    private void removeDemoMessages() {
+        java.util.Map<String, java.util.Set<String>> fixtures = java.util.Map.of(
+            "Amma ❤️", java.util.Set.of("Dinner by 8 PM?", "Okay Amma ❤️"),
+            "Nanna", java.util.Set.of("Call me when free."),
+            "APGENCO", java.util.Set.of("Exam hall ticket released. Check the portal."),
+            "Bank OTP", java.util.Set.of("Your OTP is 482619. Do not share it."),
+            "Ravi", java.util.Set.of("Trip this weekend? 🏕️"),
+            "Zomato", java.util.Set.of("Your order has been delivered."),
+            "Akhil", java.util.Set.of("Shared an image"));
+        for (int i = conversations.length() - 1; i >= 0; i--) {
+            JSONObject chat = conversations.optJSONObject(i);
+            var demo = fixtures.get(chat.optString("name"));
+            if (demo == null || "Preview".equals(chat.optString("transport"))) continue;
+            JSONArray messages = chat.optJSONArray("messages");
+            boolean removed = false;
+            for (int j = messages.length() - 1; j >= 0; j--) {
+                JSONObject item = messages.optJSONObject(j);
+                if (demo.contains(item.optString("body")) && !item.has("image")) {
+                    messages.remove(j);
+                    removed = true;
+                }
+            }
+            if (removed) {
+                chat.remove("preview");
+                if (messages.length() == 0 && !chat.has("number") && !chat.has("photo")) conversations.remove(i);
+            }
+        }
+        prefs.edit().putBoolean("demoRemoved", true).apply();
+        save();
+    }
+
+    private void addChat(String name, String body, String time, String transport, int unread) {
+        JSONObject chat = new JSONObject();
+        put(chat, "name", name);
+        put(chat, "time", time);
+        put(chat, "transport", transport);
+        put(chat, "unread", unread);
+        JSONArray messages = new JSONArray();
+        if (!body.isEmpty()) messages.put(message(body, time, false));
+        put(chat, "messages", messages);
+        conversations.put(chat);
+    }
+
+    private static JSONObject message(String body, String time, boolean outgoing) {
+        JSONObject result = new JSONObject();
+        put(result, "body", body);
+        put(result, "time", time);
+        put(result, "outgoing", outgoing);
+        return result;
+    }
+
+    private static void put(JSONObject data, String key, Object value) {
+        try { data.put(key, value); }
+        catch (org.json.JSONException error) { throw new IllegalArgumentException(key, error); }
+    }
+
+    private void save() {
+        JSONArray local = new JSONArray();
+        for (int i = 0; i < conversations.length(); i++) {
+            JSONObject chat = conversations.optJSONObject(i);
+            if (!deviceChat(chat)) local.put(chat);
+        }
+        prefs.edit().putString("conversations", local.toString()).apply();
+    }
+
+    private static boolean deviceChat(JSONObject chat) {
+        return chat != null && chat.optBoolean("device");
+    }
+
+    private void connectDeviceSms() {
+        if (checkSelfPermission(READ_SMS) != PackageManager.PERMISSION_GRANTED) return;
+        if (!observingSms) {
+            try {
+                getContentResolver().registerContentObserver(android.provider.Telephony.Sms.CONTENT_URI, true, smsChanges);
+                getContentResolver().registerContentObserver(android.provider.Telephony.Mms.CONTENT_URI, true, smsChanges);
+                getContentResolver().registerContentObserver(android.provider.Telephony.MmsSms.CONTENT_URI, true, smsChanges);
+                observingSms = true;
+            } catch (SecurityException unavailable) {
+                return;
+            }
+        }
+        loadDeviceSms();
+    }
+
+    private void loadDeviceSms() {
+        if (!observingSms || smsWorker.isShutdown()) return;
+        if (smsLoading) {
+            smsReloadRequested = true;
+            return;
+        }
+        int generation = smsGeneration;
+        smsLoading = true;
+        smsWorker.execute(() -> {
+            if (generation != smsGeneration) return;
+            java.util.List<JSONObject> updates = readDeviceSms();
+            runOnUiThread(() -> {
+                if (generation != smsGeneration || !observingSms) return;
+                smsLoading = false;
+                boolean reload = smsReloadRequested;
+                smsReloadRequested = false;
+                if (updates == null) toast("Could not read phone SMS");
+                else mergeDeviceSms(updates);
+                if (reload) loadDeviceSms();
+            });
+        });
+    }
+
+    private java.util.List<JSONObject> readDeviceSms() {
+        var provider = android.provider.Telephony.Sms.CONTENT_URI;
+        String[] fields = {"thread_id", "address", "body", "date", "type", "read", "_id"};
+        var threads = new java.util.LinkedHashMap<String, JSONObject>();
+        var grouped = new java.util.LinkedHashMap<String, java.util.List<JSONObject>>();
+        try (android.database.Cursor cursor = getContentResolver().query(provider, fields, "type IN (1,2,4,5,6)",
+            null, "date DESC")) {
+            if (cursor == null) return null;
+            var format = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT);
+            int rows = 0;
+            while (rows++ < 4_000 && cursor.moveToNext()) {
+                String sender = cursor.getString(1);
+                if (sender == null || sender.trim().isEmpty()) continue;
+                String key = cursor.getString(0);
+                if (key == null) key = sender;
+                long time = cursor.getLong(3);
+                int type = cursor.getInt(4);
+                boolean outgoing = type != 1;
+                JSONObject chat = threads.get(key);
+                if (chat == null) {
+                    chat = new JSONObject();
+                    put(chat, "device", true);
+                    put(chat, "threadKey", key);
+                    put(chat, "rawAddress", sender);
+                    String number = phoneNumber(sender);
+                    put(chat, "name", number.isEmpty() ? sender : savedSmsName(sender));
+                    if (!number.isEmpty()) put(chat, "number", sender);
+                    put(chat, "transport", "SMS");
+                    put(chat, "time", format.format(new java.util.Date(time)));
+                    put(chat, "activity", time);
+                    threads.put(key, chat);
+                    grouped.put(key, new java.util.ArrayList<>());
+                }
+                String body = cursor.getString(2);
+                JSONObject item = message(body == null ? "" : body, format.format(new java.util.Date(time)), outgoing);
+                put(item, "device", true);
+                put(item, "smsId", cursor.getLong(6));
+                if (type == 4 || type == 6) put(item, "sendStatus", System.currentTimeMillis() - time > 120_000
+                    ? "Send status unavailable" : "Sending…");
+                if (type == 5) put(item, "sendStatus", "Could not send");
+                put(item, "providerUnread", !outgoing && cursor.getInt(5) == 0);
+                put(item, "receivedAt", time);
+                grouped.get(key).add(item);
+            }
+        } catch (SecurityException | IllegalArgumentException unavailable) {
+            return null;
+        }
+        var format = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT);
+        for (MmsHistory.Entry mms : MmsHistory.read(getContentResolver())) {
+            String key = mms.thread() == null ? mms.address() : mms.thread();
+            JSONObject chat = threads.get(key);
+            String time = format.format(new java.util.Date(mms.date()));
+            if (chat == null) {
+                chat = new JSONObject();
+                put(chat, "device", true);
+                put(chat, "threadKey", key);
+                put(chat, "rawAddress", mms.address());
+                String number = mms.address().contains(",") ? "" : phoneNumber(mms.address());
+                put(chat, "name", number.isEmpty() ? mms.address() : savedSmsName(mms.address()));
+                if (!number.isEmpty()) put(chat, "number", mms.address());
+                put(chat, "transport", "MMS");
+                threads.put(key, chat);
+                grouped.put(key, new java.util.ArrayList<>());
+            }
+            if (mms.date() >= chat.optLong("activity")) {
+                put(chat, "time", time);
+                put(chat, "activity", mms.date());
+                put(chat, "transport", "MMS");
+            }
+            JSONObject item = message(mms.body(), time, mms.outgoing());
+            put(item, "device", true);
+            put(item, "smsId", -mms.id());
+            put(item, "mmsId", mms.id());
+            put(item, "providerUnread", mms.unread());
+            put(item, "receivedAt", mms.date());
+            put(item, "media", mms.media());
+            if (mms.pendingDownload()) put(item, "mmsDownloadSender", mms.address());
+            grouped.get(key).add(item);
+        }
+        for (var entry : threads.entrySet()) {
+            var recent = grouped.get(entry.getKey());
+            recent.sort(java.util.Comparator.comparingLong(item -> item.optLong("receivedAt")));
+            put(entry.getValue(), "messages", new JSONArray(recent));
+        }
+        return new java.util.ArrayList<>(threads.values());
+    }
+
+    private String savedSmsName(String number) {
+        if (checkSelfPermission(READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return number;
+        var lookup = android.provider.ContactsContract.PhoneLookup.CONTENT_FILTER_URI.buildUpon().appendPath(number).build();
+        String nameColumn = android.provider.ContactsContract.PhoneLookup.DISPLAY_NAME;
+        try (android.database.Cursor cursor = getContentResolver().query(lookup, new String[]{nameColumn}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                String name = cursor.getString(0);
+                if (name != null && !name.trim().isEmpty()) return name;
+            }
+        } catch (SecurityException ignored) {
+            return number;
+        }
+        return number;
+    }
+
+    private void refreshNotificationRead(SharedPreferences settings, String key) {
+        if (key == null || !key.startsWith("notificationRead:")) return;
+        for (int i = 0; i < conversations.length(); i++) {
+            JSONObject chat = conversations.optJSONObject(i);
+            if (deviceChat(chat) && SmsNotifications.readKey(chat.optString("threadKey")).equals(key)) applyDeviceFlags(chat);
+        }
+        if (!locked && selectedChat < 0 && !searching && (glassDialog == null || !glassDialog.isShowing())) render();
+    }
+
+    private JSONObject flagsFor(JSONObject chat) {
+        String key = chat.optString("threadKey");
+        JSONObject flags = deviceState.optJSONObject(key);
+        if (flags == null) {
+            flags = new JSONObject();
+            put(deviceState, key, flags);
+        }
+        return flags;
+    }
+
+    private void persistDeviceFlags() {
+        prefs.edit().putString("deviceSmsState", deviceState.toString()).apply();
+    }
+
+    private void applyDeviceFlags(JSONObject chat) {
+        JSONObject flags = deviceState.optJSONObject(chat.optString("threadKey"));
+        long seen = Math.max(flags == null ? 0 : flags.optLong("seenThroughId"),
+            prefs.getLong(SmsNotifications.readKey(chat.optString("threadKey")), 0));
+        JSONObject removedMessages = flags == null ? null : flags.optJSONObject("messages");
+        if (flags != null) {
+            for (String field : new String[]{"pinned", "favorite", "deletedAt", "wallpaper", "photo", "subscription"}) {
+                if (flags.has(field)) put(chat, field, flags.opt(field));
+            }
+        }
+        JSONArray messages = chat.optJSONArray("messages");
+        long threadStamp = chat.optLong("deletedAt");
+        long purgeThrough = flags == null ? 0 : flags.optLong("purgeThrough");
+        long now = System.currentTimeMillis();
+        if (threadStamp > 0 && threadStamp != DISCARDED && now - threadStamp < CarrierTrash.RETENTION &&
+            chat.optLong("activity") > threadStamp) {
+            // Only messages present when the thread was moved to trash stay archived.
+            if (removedMessages == null) {
+                removedMessages = new JSONObject();
+                put(flags, "messages", removedMessages);
+            }
+            for (int i = 0; i < messages.length(); i++) {
+                JSONObject item = messages.optJSONObject(i);
+                String id = item.optString("smsId");
+                if (item.optLong("receivedAt") <= threadStamp && !removedMessages.has(id)) {
+                    put(removedMessages, id, threadStamp);
+                }
+            }
+            put(chat, "deletedAt", 0);
+            flags.remove("deletedAt");
+            persistDeviceFlags();
+        } else if (purgeThrough > 0 && chat.optLong("activity") > purgeThrough) {
+            put(chat, "deletedAt", 0);
+        }
+        int unread = 0;
+        for (int i = 0; i < messages.length(); i++) {
+            JSONObject message = messages.optJSONObject(i);
+            long id = message.optLong("smsId");
+            if (removedMessages != null) {
+                long deletedAt = removedMessages.optLong(Long.toString(id));
+                if (deletedAt > 0) put(message, "deletedAt", deletedAt);
+            }
+            if (purgeThrough > 0 && message.optLong("receivedAt") <= purgeThrough) {
+                put(message, "deletedAt", DISCARDED);
+            }
+            long mmsSeen = Math.max(flags == null ? 0 : flags.optLong("seenThroughMms"),
+                prefs.getLong(SmsNotifications.readKey(chat.optString("threadKey")) + ":mms", 0));
+            if (!deleted(message) && message.optBoolean("providerUnread") &&
+                (id < 0 ? -id > mmsSeen : id > seen)) unread++;
+        }
+        put(chat, "unread", unread);
+    }
+
+    private void markRead(JSONObject chat) {
+        put(chat, "unread", 0);
+        if (!deviceChat(chat)) return;
+        JSONObject flags = flagsFor(chat);
+        long latest = flags.optLong("seenThroughId");
+        long latestMms = flags.optLong("seenThroughMms");
+        JSONArray messages = chat.optJSONArray("messages");
+        for (int i = 0; i < messages.length(); i++) {
+            JSONObject message = messages.optJSONObject(i);
+            latest = Math.max(latest, message.optLong("smsId"));
+            latestMms = Math.max(latestMms, message.optLong("mmsId"));
+        }
+        put(flags, "seenThroughId", latest);
+        put(flags, "seenThroughMms", latestMms);
+        if (NativeMms.isDefault(this) && !smsWorker.isShutdown()) {
+            String thread = chat.optString("threadKey");
+            long now = System.currentTimeMillis();
+            smsWorker.execute(() -> {
+                android.content.ContentValues values = new android.content.ContentValues();
+                values.put("read", 1);
+                values.put("seen", 1);
+                try {
+                    getContentResolver().update(android.provider.Telephony.Sms.Inbox.CONTENT_URI, values,
+                        "thread_id=? AND date<=? AND read=0", new String[]{thread, Long.toString(now)});
+                    MmsHistory.markRead(getContentResolver(), thread, now);
+                } catch (RuntimeException error) {
+                    android.util.Log.w("PixelSms", "Could not update carrier read state", error);
+                }
+            });
+        }
+        SmsNotifications.cancel(this, chat.optString("rawAddress"));
+        persistDeviceFlags();
+    }
+
+    private void putThreadFlag(JSONObject chat, String key, Object value) {
+        put(chat, key, value);
+        if (!deviceChat(chat)) return;
+        JSONObject flags = flagsFor(chat);
+        put(flags, key, value);
+        if ("deletedAt".equals(key) && value instanceof Number stamp &&
+            stamp.longValue() > 0 && stamp.longValue() != DISCARDED) {
+            long latestMms = 0;
+            JSONArray messages = chat.optJSONArray("messages");
+            for (int i = 0; i < messages.length(); i++) {
+                latestMms = Math.max(latestMms, messages.optJSONObject(i).optLong("mmsId"));
+            }
+            put(flags, "deletedMmsThroughId", latestMms);
+        }
+        for (int i = 0; i < conversations.length(); i++) {
+            JSONObject current = conversations.optJSONObject(i);
+            if (current != chat && deviceChat(current) && chat.optString("threadKey").equals(current.optString("threadKey"))) {
+                put(current, key, value);
+                break;
+            }
+        }
+        persistDeviceFlags();
+    }
+
+    private void setMessageDeleted(JSONObject chat, JSONObject message, long stamp) {
+        if (stamp > 0) put(message, "deletedAt", stamp);
+        else message.remove("deletedAt");
+        if (!deviceChat(chat)) return;
+        JSONObject flags = flagsFor(chat);
+        JSONObject messages = flags.optJSONObject("messages");
+        if (messages == null) {
+            messages = new JSONObject();
+            put(flags, "messages", messages);
+        }
+        String id = Long.toString(message.optLong("smsId"));
+        if (stamp > 0) put(messages, id, stamp);
+        else {
+            messages.remove(id);
+            if (!otp(message).isEmpty()) {
+                JSONObject kept = flags.optJSONObject("keptOtps");
+                if (kept == null) {
+                    kept = new JSONObject();
+                    put(flags, "keptOtps", kept);
+                }
+                put(kept, id, true);
+            }
+        }
+        persistDeviceFlags();
+    }
+
+    private void mergeDeviceSms(java.util.List<JSONObject> updates) {
+        JSONObject opened = selectedChat >= 0 ? conversations.optJSONObject(selectedChat) : null;
+        String openKey = deviceChat(opened) ? opened.optString("threadKey") : null;
+        String draftNumber = opened != null && !deviceChat(opened) && opened.optJSONArray("messages").length() == 0 ?
+            normalizePhone(opened.optString("number")) : "";
+        var previous = new java.util.HashMap<String, JSONObject>();
+        var selectedKeys = new java.util.HashSet<String>();
+        var selectedLocal = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<JSONObject, Boolean>());
+        for (int index : selectedThreads) {
+            JSONObject chat = conversations.optJSONObject(index);
+            if (deviceChat(chat)) selectedKeys.add(chat.optString("threadKey"));
+            else if (chat != null) selectedLocal.add(chat);
+        }
+        selectedThreads.clear();
+        for (int i = conversations.length() - 1; i >= 0; i--) {
+            JSONObject chat = conversations.optJSONObject(i);
+            if (deviceChat(chat)) {
+                String key = chat.optString("threadKey");
+                previous.put(key, chat);
+                conversations.remove(i);
+            }
+        }
+        selectedChat = -1;
+        for (int i = 0; i < conversations.length(); i++) {
+            JSONObject chat = conversations.optJSONObject(i);
+            if (opened == chat) selectedChat = i;
+            if (selectedLocal.contains(chat)) selectedThreads.add(i);
+        }
+        for (JSONObject chat : updates) {
+            String key = chat.optString("threadKey");
+            JSONObject old = previous.get(key);
+            if (old != null) {
+                if (old.has("photo")) put(chat, "photo", old.optString("photo"));
+                if (old.has("wallpaper")) put(chat, "wallpaper", old.optInt("wallpaper"));
+                if (old.has("subscription")) put(chat, "subscription", old.optInt("subscription"));
+            }
+            applyDeviceFlags(chat);
+            if (key.equals(openKey) || !draftNumber.isEmpty() && !chat.optString("number").isEmpty() &&
+                    android.telephony.PhoneNumberUtils.compare(draftNumber, chat.optString("number"))) {
+                selectedChat = conversations.length();
+            }
+            if (selectedKeys.contains(key) && !deleted(chat)) selectedThreads.add(conversations.length());
+            conversations.put(chat);
+        }
+        cleanUp(false);
+        if (!openNotifiedConversation() && !searching && !picking && (glassDialog == null || !glassDialog.isShowing())) {
+            if (selectedChat < 0) render();
+            else if (opened != null && updatedOpenThread(opened, conversations.optJSONObject(selectedChat))) {
+                JSONObject updated = conversations.optJSONObject(selectedChat);
+                if (conversationBubbles != null && conversationScroll != null) {
+                    boolean follow = pinConversationTail || nearConversationEnd();
+                    ScrollAnchor anchor = follow ? null : rememberConversationPosition();
+                    drawConversationMessages(updated);
+                    if (follow) scrollConversationToEnd();
+                    else restoreConversationPosition(anchor);
+                } else render();
+            }
+        }
+    }
+
+    private boolean updatedOpenThread(JSONObject before, JSONObject after) {
+        if (!deviceChat(after)) return false;
+        JSONArray oldMessages = before.optJSONArray("messages");
+        JSONArray newMessages = after.optJSONArray("messages");
+        if (!deviceChat(before) || oldMessages.length() != newMessages.length() ||
+            before.optLong("activity") != after.optLong("activity")) return true;
+        for (int i = 0; i < oldMessages.length(); i++) {
+            JSONObject old = oldMessages.optJSONObject(i);
+            JSONObject current = newMessages.optJSONObject(i);
+            if (old.optLong("smsId") != current.optLong("smsId") ||
+                !old.optString("sendStatus").equals(current.optString("sendStatus")) ||
+                !old.optString("body").equals(current.optString("body"))) return true;
+        }
+        return false;
+    }
+
+    private void colors() {
+        int mode = prefs.getInt("mode", 2);
+        dark = mode >= 2 || (mode == 0 &&
+            (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES);
+        scene = FestivalReceiver.scene(prefs, java.time.LocalDate.now());
+        festival = scene >= 3 ? scene - 3 : -1;
+        accent = color(prefs.getString("accent", COLORS[prefs.getInt("palette", 0)]));
+        if (prefs.getBoolean("dynamic", false) && android.os.Build.VERSION.SDK_INT >= 31) {
+            accent = getColor(dark ? android.R.color.system_accent1_200 : android.R.color.system_accent1_700);
+        }
+        if (festival >= 0) accent = color(THEME_ACCENTS[scene]);
+        background = mode == 3 ? Color.BLACK : mix(dark ? color("#110D19") : color(LIGHT_PAPERS[scene]), accent, dark ? .10f : .055f);
+        panel = mix(mode == 3 ? color("#101014") : background, accent, dark ? .16f : .11f);
+        ink = color(dark ? "#FAF3FF" : LIGHT_INKS[scene]);
+        muted = dark ? color("#C0AECF") : mix(ink, background, .34f);
+        bright = mix(accent, Color.WHITE, dark ? .42f : .38f);
+        face = Typeface.DEFAULT;
+        File font = new File(getFilesDir(), "font");
+        String fontChoice = prefs.getString("font", "System");
+        if (fontChoice.equals("Serif")) face = Typeface.SERIF;
+        if (fontChoice.equals("Mono")) face = Typeface.MONOSPACE;
+        if (fontChoice.equals("Custom") && font.isFile()) {
+            try { face = Typeface.createFromFile(font); } catch (RuntimeException ignored) { }
+        }
+    }
+
+    private void render() {
+        cleanUp(false);
+        colors();
+        if (android.os.Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
+        getWindow().setStatusBarContrastEnforced(false);
+        getWindow().setNavigationBarContrastEnforced(false);
+        if (prefs.getBoolean("lock", false) || prefs.getBoolean("secure", false)) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
+        inboxDockContent = null;
+        if (idleAnimationPage != null) idleAnimationPage.removeCallbacks(cacheIdleAnimationPage);
+        idleAnimationPage = null;
+        conversationBubbles = null;
+        conversationScroll = null;
+        pinConversationTail = false;
+        root = new FrameLayout(this);
+        root.setBackgroundColor(background);
+        page = column();
+        boolean fullBackground = prefs.getBoolean("fullBackground", true);
+        boolean conversationVisible = !locked && selectedChat >= 0;
+        FrameLayout screenWallpaper = !locked && !conversationVisible ? new FrameLayout(this) : null;
+        FrameLayout christmasStage = screenWallpaper != null && scene == FestivalCalendar.CHRISTMAS && motion()
+            ? new FrameLayout(this) : null;
+        FrameLayout contentHost = christmasStage == null ? root : christmasStage;
+        if (christmasStage != null) {
+            christmasStage.setClipChildren(false);
+            christmasStage.setClipToPadding(false);
+            root.addView(christmasStage, new FrameLayout.LayoutParams(-1, -1));
+        }
+        if (screenWallpaper != null) {
+            root.setClipToPadding(!fullBackground);
+            addLandscape(screenWallpaper, scene, motion() && (tab == 0 || tab == 2));
+            View tint = new View(this);
+            tint.setBackground(fullBackground ? screenWallpaperTint() :
+                wallpaperFade(new int[]{255, 250, 208, 63, 98, 208, 255}, new float[]{0, .10f, .24f, .47f, .64f, .87f, 1}));
+            screenWallpaper.addView(tint, new FrameLayout.LayoutParams(-1, -1));
+            int fadedHeight = switch (tab) {
+                case 0 -> scene == 2 ? 475 : 312;
+                case 3 -> 275;
+                default -> 360;
+            };
+            contentHost.addView(screenWallpaper, new FrameLayout.LayoutParams(-1, fullBackground ? -1 : dp(fadedHeight),
+                fullBackground ? Gravity.TOP : Gravity.BOTTOM));
+        }
+        contentHost.addView(page, new FrameLayout.LayoutParams(contentWidth(820, 24), -1,
+            Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        setContentView(root);
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController bars = getWindow().getInsetsController();
+            if (bars != null) {
+                int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS |
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                bars.setSystemBarsAppearance(dark ? 0 : light, light);
+            }
+            root.setOnApplyWindowInsetsListener((view, insets) -> {
+                android.graphics.Insets system = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
+                if (conversationVisible) {
+                    int extra = Math.max(0, ime.bottom - system.bottom);
+                    boolean follow = conversationBubbles != null && conversationScroll != null &&
+                        (pinConversationTail || nearConversationEnd());
+                    view.setPadding(system.left, system.top, system.right, system.bottom);
+                    if (page.getPaddingBottom() != extra) {
+                        page.setPadding(0, 0, 0, extra);
+                        if (follow) scrollConversationToEnd();
+                    }
+                } else {
+                    view.setPadding(system.left, system.top, system.right, Math.max(system.bottom, ime.bottom));
+                }
+                if (christmasStage != null && fullBackground) {
+                    FrameLayout.LayoutParams stage = (FrameLayout.LayoutParams) christmasStage.getLayoutParams();
+                    if (stage.topMargin != -system.top) {
+                        stage.topMargin = -system.top;
+                        christmasStage.setLayoutParams(stage);
+                        christmasStage.setPadding(0, system.top, 0, 0);
+                    }
+                }
+                if (screenWallpaper != null && fullBackground) {
+                    FrameLayout.LayoutParams full = (FrameLayout.LayoutParams) screenWallpaper.getLayoutParams();
+                    if (full.topMargin != -system.top) {
+                        full.topMargin = -system.top;
+                        screenWallpaper.setLayoutParams(full);
+                    }
+                }
+                return insets;
+            });
+        } else {
+            getWindow().setStatusBarColor(background);
+            getWindow().setNavigationBarColor(background);
+            getWindow().getDecorView().setSystemUiVisibility(dark ? 0 :
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        }
+        if (locked) {
+            lockedPage();
+        } else if (selectedChat >= 0) {
+            conversation();
+        } else {
+            switch (tab) {
+                case 0 -> inbox();
+                case 1 -> people();
+                case 2 -> themes();
+                case 3 -> settings();
+                default -> throw new IllegalStateException();
+            }
+            dock();
+            if (!searching && (christmasStage != null || motion() && tab == 0 && scene == FestivalCalendar.DIWALI)) {
+                idleAnimationPage = christmasStage == null ? page : christmasStage;
+                idleAnimationPage.postDelayed(cacheIdleAnimationPage, 350);
+            }
+        }
+        root.requestApplyInsets();
+    }
+
+    @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        View active = idleAnimationPage;
+        if (active != null) {
+            if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
+                active.removeCallbacks(cacheIdleAnimationPage);
+                active.setLayerType(View.LAYER_TYPE_NONE, null);
+            } else if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP ||
+                event.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL) {
+                active.postDelayed(cacheIdleAnimationPage, 425);
+            }
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
+    private void inbox() {
+        LinearLayout header = row();
+        header.setPadding(dp(16), 0, dp(14), 0);
+        page.addView(header, new LinearLayout.LayoutParams(-1, dp(68)));
+        EditText searchField = null;
+        if (!selectedThreads.isEmpty()) {
+            header.addView(iconButton("close", "Clear selection", () -> { selectedThreads.clear(); render(); }));
+            header.addView(label(selectedThreads.size() + " selected", 20, ink, true), new LinearLayout.LayoutParams(0, -2, 1));
+            header.addView(iconButton("more", "Selected conversation actions", this::selectionActions));
+        } else if (searching) {
+            header.addView(iconButton("back", "Close search", this::closeSearch));
+            searchField = glassInput("Name, number, or message");
+            searchField.setText(query);
+            searchField.setSelection(searchField.length());
+            searchField.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+            searchField.setOnEditorActionListener((view, action, event) -> {
+                if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return false;
+                hideKeyboard();
+                view.clearFocus();
+                return true;
+            });
+            header.addView(searchField, new LinearLayout.LayoutParams(0, dp(48), 1));
+            EditText liveField = searchField;
+            header.addView(iconButton("close", "Clear search", () -> liveField.setText("")));
+        } else {
+            ImageView logo = artworkIcon(ICONS[activeIcon()]);
+            header.addView(logo, new LinearLayout.LayoutParams(dp(39), dp(39)));
+            LinearLayout title = column();
+            title.setPadding(dp(10), 0, 0, 0);
+            title.addView(inboxTitle());
+            if (festival >= 0) title.addView(label(FESTIVALS[festival], 11, muted, false));
+            header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+            header.addView(iconButton("search", "Search messages", this::startSearch));
+            header.addView(iconButton("more", "Inbox options", this::inboxOptions));
+        }
+
+        int[] selected = {filter};
+        HorizontalScrollView strip = new HorizontalScrollView(this);
+        strip.setHorizontalScrollBarEnabled(false);
+        strip.setClipToPadding(false);
+        strip.setPadding(dp(17), 0, dp(17), dp(8));
+        LinearLayout filters = row();
+        strip.addView(filters);
+        page.addView(strip);
+
+        FrameLayout feed = new FrameLayout(this);
+        page.addView(feed, new LinearLayout.LayoutParams(-1, 0, 1));
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        FrameLayout.LayoutParams inboxViewport = new FrameLayout.LayoutParams(-1, -1);
+        if ((!searching || !selectedThreads.isEmpty()) && !glassDockEnabled()) inboxViewport.bottomMargin = dp(81);
+        feed.addView(scroll, inboxViewport);
+        LinearLayout list = column();
+        list.setPadding(dp(17), dp(4), dp(17), dp(searching && selectedThreads.isEmpty() ? 12 :
+            glassDockEnabled() ? 150 : 69));
+        scroll.addView(list);
+        if (glassDockEnabled()) inboxDockContent = list;
+        TextView[] chips = new TextView[FILTERS.length];
+        for (int index = 0; index < FILTERS.length; index++) {
+            int value = index;
+            TextView chip = pill(FILTERS[index], filter == index);
+            chip.setPadding(dp(15), 0, dp(15), 0);
+            chip.setSelected(filter == index);
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-2, dp(42));
+            size.rightMargin = dp(7);
+            filters.addView(chip, size);
+            chips[index] = chip;
+            click(chip, () -> {
+                styleChip(chips[selected[0]], false);
+                filter = value;
+                selected[0] = value;
+                styleChip(chip, true);
+                populateInbox(list);
+                scroll.scrollTo(0, 0);
+            });
+        }
+        strip.post(() -> strip.scrollTo(chips[filter].getLeft() - dp(16), 0));
+        populateInbox(list);
+        if (searchField != null) {
+            watch(searchField, value -> {
+                query = value;
+                populateInbox(list);
+                scroll.scrollTo(0, 0);
+            });
+            searchField.setId(android.R.id.input);
+        } else if (selectedThreads.isEmpty()) {
+            View compose = festivalButton("compose", "New conversation", true, this::compose);
+            FrameLayout.LayoutParams placement = new FrameLayout.LayoutParams(dp(62), dp(62), Gravity.BOTTOM | Gravity.END);
+            placement.setMargins(0, 0, dp(19), dp(89));
+            feed.addView(compose, placement);
+        }
+    }
+
+    private View inboxTitle() {
+        TextView title = label("Pixel SMS", 25, ink, true);
+        if (scene != FestivalCalendar.CHRISTMAS) return title;
+        FrameLayout decorated = new FrameLayout(this);
+        title.setPadding(0, dp(7), 0, 0);
+        decorated.addView(title, new FrameLayout.LayoutParams(-1, -2));
+        View cap = new View(this) {
+            private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            private final android.graphics.Path shape = new android.graphics.Path();
+
+            @Override protected void onDraw(android.graphics.Canvas canvas) {
+                float width = title.getPaint().measureText("S");
+                float x = title.getPaint().measureText("Pixel SM") + width * .48f;
+                float y = title.getBaseline() + title.getPaint().getFontMetrics().ascent + dp(1);
+                canvas.save();
+                canvas.translate(x, y);
+                canvas.rotate(-14);
+                canvas.scale(dp(1), dp(1));
+                shape.rewind();
+                shape.moveTo(-7, 2);
+                shape.quadTo(-6, -7, 0, -8);
+                shape.quadTo(5, -8, 8, -2);
+                shape.quadTo(2, -5, 3, 2);
+                shape.close();
+                paint.setColor(0xffd33451);
+                canvas.drawPath(shape, paint);
+                paint.setColor(0xfffff1e4);
+                canvas.drawRoundRect(-8, 0, 5, 3.5f, 1.7f, 1.7f, paint);
+                canvas.drawCircle(8, -2, 2.6f, paint);
+                canvas.restore();
+            }
+        };
+        cap.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        decorated.addView(cap, new FrameLayout.LayoutParams(-1, -1));
+        return decorated;
+    }
+
+    private void startSearch() {
+        searching = true;
+        render();
+        View input = root.findViewById(android.R.id.input);
+        if (input != null) {
+            input.requestFocus();
+            input.post(() -> getSystemService(android.view.inputmethod.InputMethodManager.class)
+                .showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT));
+        }
+    }
+
+    private void closeSearch() {
+        hideKeyboard();
+        searching = false;
+        query = "";
+        render();
+    }
+
+    private void hideKeyboard() {
+        getSystemService(android.view.inputmethod.InputMethodManager.class)
+            .hideSoftInputFromWindow(root.getWindowToken(), 0);
+    }
+
+    private void inboxOptions() {
+        String[] options = {"Search messages", "Filter conversations", "New conversation", "Themes", "Settings", "Recently deleted"};
+        menu("Inbox options", options, -1, choice -> {
+            switch (choice) {
+                case 0 -> startSearch();
+                case 1 -> choose("Filter conversations", FILTERS, filter, value -> { filter = value; render(); });
+                case 2 -> compose();
+                case 3 -> navigate(2);
+                case 4 -> navigate(3);
+                case 5 -> recentlyDeleted();
+            }
+        });
+    }
+
+    private GradientDrawable screenWallpaperTint() {
+        int[] opacity = switch (tab) {
+            case 2 -> dark ? new int[]{153, 126, 179, 145, 104, 172} : new int[]{135, 110, 160, 131, 88, 144};
+            case 3 -> dark ? new int[]{204, 208, 203, 190, 171, 188} : new int[]{191, 202, 192, 179, 155, 174};
+            default -> dark ? new int[]{183, 196, 201, 164, 93, 153} : new int[]{172, 182, 190, 150, 88, 143};
+        };
+        return wallpaperFade(opacity, new float[]{0, .14f, .37f, .61f, .83f, 1});
+    }
+
+    private GradientDrawable wallpaperFade(int[] opacity, float[] stops) {
+        int[] colors = new int[opacity.length];
+        for (int i = 0; i < opacity.length; i++) colors[i] = alpha(background, opacity[i]);
+        GradientDrawable fade = new GradientDrawable();
+        fade.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
+        fade.setColors(colors, stops);
+        return fade;
+    }
+
+    private void populateInbox(LinearLayout list) {
+        list.removeAllViews();
+        String search = query.trim().toLowerCase(Locale.ROOT);
+        String[] terms = search.isEmpty() ? new String[0] : search.split("\\s+");
+        for (int index : orderedThreads()) {
+            JSONObject chat = conversations.optJSONObject(index);
+            if (deleted(chat) || !inCategory(chat)) continue;
+            String snippet = preview(chat);
+            if (terms.length > 0) {
+                String name = chat.optString("name").toLowerCase(Locale.ROOT);
+                JSONArray messages = chat.optJSONArray("messages");
+                StringBuilder corpus = new StringBuilder(name);
+                boolean foundSnippet = matches(name, terms);
+                for (int i = messages.length() - 1; i >= 0; i--) {
+                    JSONObject item = messages.optJSONObject(i);
+                    if (deleted(item)) continue;
+                    String body = item.optString("body");
+                    corpus.append(' ').append(body.toLowerCase(Locale.ROOT));
+                    if (!foundSnippet && matches(name + " " + body.toLowerCase(Locale.ROOT), terms)) {
+                        snippet = body;
+                        foundSnippet = true;
+                    }
+                }
+                String number = phoneNumber(search);
+                if (!matches(corpus.toString(), terms) &&
+                    (number.isEmpty() || !normalizePhone(chat.optString("number")).contains(number))) continue;
+            }
+            chatRow(list, index, snippet, chat.optInt("unread"));
+        }
+        boolean hasConversations = list.getChildCount() > 0;
+        if (!searching && checkSelfPermission(READ_SMS) != PackageManager.PERMISSION_GRANTED) {
+            actionTile(list, "Show phone SMS", "Allow read access to your SMS history",
+                () -> requestPermissions(new String[]{READ_SMS}, SMS_PERMISSION));
+            hasConversations = true;
+        }
+        if (searching && selectedThreads.isEmpty()) {
+            LinearLayout contacts = column();
+            list.addView(contacts, 0);
+            findRecipients(contacts, query, false, hasConversations);
+        }
+        if (!searching && !hasConversations) {
+            TextView empty = label(smsLoading ? "Loading phone SMS…" : terms.length > 0 ? "No matching messages" :
+                "No conversations in " + FILTERS[filter],
+                16, ink, true);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(14), dp(24), dp(14), dp(24));
+            empty.setBackground(glass(24, false));
+            list.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+        }
+    }
+
+    private java.util.List<Integer> orderedThreads() {
+        java.util.List<Integer> order = new java.util.ArrayList<>();
+        java.util.Set<String> carrierAddresses = new java.util.HashSet<>();
+        for (int i = 0; i < conversations.length(); i++) {
+            JSONObject chat = conversations.optJSONObject(i);
+            if (deviceChat(chat) && !deleted(chat) && !chat.optString("number").isEmpty()) {
+                carrierAddresses.add(normalizePhone(chat.optString("number")));
+            }
+        }
+        for (int i = 0; i < conversations.length(); i++) {
+            JSONObject chat = conversations.optJSONObject(i);
+            boolean duplicateDraft = !deviceChat(chat) && chat.optJSONArray("messages").length() == 0 &&
+                carrierAddresses.contains(normalizePhone(chat.optString("number")));
+            if (!duplicateDraft) order.add(i);
+        }
+        order.sort(java.util.Comparator
+            .comparing((Integer i) -> conversations.optJSONObject(i).optBoolean("pinned")).reversed()
+            .thenComparing(java.util.Comparator.comparingLong((Integer i) ->
+                conversations.optJSONObject(i).optLong("activity")).reversed()));
+        return order;
+    }
+
+    private boolean inCategory(JSONObject chat) {
+        return switch (filter) {
+            case 0 -> true;
+            case 1 -> chat.optInt("unread") > 0;
+            case 2, 7 -> FILTERS[filter].equals(category(chat));
+            case 3 -> hasOtp(chat);
+            case 8 -> chat.optBoolean("favorite");
+            case 4, 5 -> hasTransport(chat, filter == 5);
+            default -> FILTERS[filter].equals(chat.optString("transport"));
+        };
+    }
+
+    private String category(JSONObject chat) {
+        String assigned = chat.optString("category");
+        if (!assigned.isEmpty()) return assigned;
+        if (hasOtp(chat)) return "OTP";
+        if (deviceChat(chat) && !chat.has("number")) return "Updates";
+        return "Personal";
+    }
+
+    private static boolean matches(String text, String[] terms) {
+        for (String term : terms) if (!text.contains(term)) return false;
+        return true;
+    }
+
+    private String preview(JSONObject chat) {
+        JSONArray messages = chat.optJSONArray("messages");
+        for (int i = messages.length() - 1; i >= 0; i--) {
+            JSONObject last = messages.optJSONObject(i);
+            if (!deleted(last)) return chat.optString("preview", last.optString("body", "Photo"));
+        }
+        return "No messages yet";
+    }
+
+    private void chatRow(LinearLayout list, int index, String body, int unread) {
+        JSONObject chat = conversations.optJSONObject(index);
+        String name = chat.optString("name");
+        LinearLayout line = row();
+        line.setPadding(dp(5), dp(6), dp(5), dp(6));
+        if (selectedThreads.contains(index)) line.setBackground(glass(17, false));
+        line.addView(selectedThreads.contains(index) ? selectionBadge() : avatar(name, index), new LinearLayout.LayoutParams(dp(47), dp(47)));
+        LinearLayout content = column();
+        content.setPadding(dp(13), 0, dp(10), 0);
+        TextView title = label((chat.optBoolean("pinned") ? "◆  " : chat.optBoolean("favorite") ? "★  " : "")
+            + name, 16, ink, true);
+        title.setSingleLine();
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        content.addView(title);
+        TextView subtitle = label(body, 14, muted, false);
+        subtitle.setSingleLine();
+        subtitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        content.addView(subtitle);
+        line.addView(content, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout end = column();
+        end.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        TextView time = label(inboxTimestamp(chat), 11, muted, false);
+        time.setSingleLine();
+        end.addView(time, new LinearLayout.LayoutParams(-2, -2));
+        if (unread > 0) {
+            TextView tag = pill(String.valueOf(unread), true);
+            tag.setGravity(Gravity.CENTER);
+            tag.setMinWidth(dp(19));
+            tag.setTextSize(9);
+            LinearLayout.LayoutParams tagParams = new LinearLayout.LayoutParams(-2, dp(19));
+            tagParams.topMargin = dp(4);
+            end.addView(tag, tagParams);
+        }
+        line.addView(end);
+        LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(-1, dp(63));
+        list.addView(line, placement);
+        click(line, () -> {
+            if (selectedThreads.isEmpty()) openChat(index);
+            else selectThread(index);
+        });
+        if (tab == 0 || tab == 1) line.setOnLongClickListener(view -> {
+            selectThread(index);
+            return true;
+        });
+    }
+
+    private String inboxTimestamp(JSONObject chat) {
+        long stamp = chat.optLong("activity");
+        if (stamp <= 0 || chat.optJSONArray("messages").length() == 0) return "";
+        java.util.Date date = new java.util.Date(stamp);
+        java.time.LocalDate day = java.time.Instant.ofEpochMilli(stamp).atZone(java.time.ZoneId.systemDefault()).toLocalDate();
+        return (day.equals(java.time.LocalDate.now()) ? android.text.format.DateFormat.getTimeFormat(this)
+            : android.text.format.DateFormat.getDateFormat(this)).format(date);
+    }
+
+    private TextView avatar(String name, int index) {
+        String sender = name.toUpperCase(Locale.ROOT).replaceFirst("^[A-Z]{2}-", "").replaceFirst("-[A-Z]$", "");
+        String[] brand = switch (sender.replaceAll("[^A-Z]", "")) {
+            case "AMAZON", "AMAZONIN", "AMAZNS", "AMAZONPAY" -> new String[]{"a", "#202D3D"};
+            case "FLIPKART", "FLPKRT" -> new String[]{"f", "#2467CE"};
+            case "SBI", "SBIINB", "SBIBNK", "SBICRD" -> new String[]{"SBI", "#176AB0"};
+            case "ICICI", "ICICIB", "ICICIBANK" -> new String[]{"ICICI", "#A94720"};
+            case "HSBC", "HSBCIN" -> new String[]{"HSBC", "#C42137"};
+            case "HDFC", "HDFCBK", "HDFCBANK" -> new String[]{"HDFC", "#244685"};
+            case "AXIS", "AXISBK", "AXISBANK" -> new String[]{"AXIS", "#88204D"};
+            case "KOTAK", "KOTAKB", "KOTAKBANK" -> new String[]{"Kotak", "#B5273B"};
+            case "PNB", "PNBSMS" -> new String[]{"PNB", "#A42A4C"};
+            case "ZEPTO", "ZEPTOP" -> new String[]{"zepto", "#6827A0"};
+            case "SWIGGY" -> new String[]{"S", "#B64C15"};
+            case "OLA", "OLACAB", "OLACABS" -> new String[]{"OLA", "#28382E"};
+            case "RAPIDO" -> new String[]{"Rapido", "#705713"};
+            case "UBER", "UBERIN" -> new String[]{"Uber", "#171717"};
+            case "BLINKIT", "BLNKIT" -> new String[]{"blinkit", "#506C27"};
+            case "ZOMATO" -> new String[]{"zomato", "#AD2440"};
+            default -> null;
+        };
+        TextView avatar = label(brand == null ? name.substring(0, name.offsetByCodePoints(0, 1)).toUpperCase(Locale.ROOT) : brand[0],
+            brand == null || brand[0].length() < 2 ? 19 : brand[0].length() < 5 ? 12 : 9, Color.WHITE, true);
+        if (brand != null) {
+            avatar.setGravity(Gravity.CENTER);
+            avatar.setBackground(shape(color(brand[1]), 50));
+            avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            return avatar;
+        }
+        avatar.setGravity(Gravity.CENTER);
+        int identity = color(COLORS[(index * 3 + 1) % COLORS.length]);
+        int tint = festival >= 0 ? mix(identity, accent, .45f) : identity;
+        avatar.setBackground(gradient(mix(tint, Color.BLACK, 0.12f), mix(tint, color("#250C47"), 0.64f), 50));
+        avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return avatar;
+    }
+
+    private void dock() {
+        if (searching && tab == 0) return;
+        FrameLayout dock = new FrameLayout(this);
+        boolean floating = glassDockEnabled();
+        dock.setBackground(floating ? translucentDock() : glass(36, false));
+        dock.setElevation(dp(9));
+        FrameLayout.LayoutParams dockParams = new FrameLayout.LayoutParams(contentWidth(560, 32), dp(66),
+            Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        dockParams.setMargins(dp(16), 0, dp(16), dp(9));
+        root.addView(dock, dockParams);
+        dock.setClipChildren(false);
+        if (floating && inboxDockContent != null && android.os.Build.VERSION.SDK_INT >= 31) {
+            View backdrop = new DockGlassBackdrop(this, inboxDockContent);
+            backdrop.setBackground(shape(Color.TRANSPARENT, 34));
+            backdrop.setClipToOutline(true);
+            dock.addView(backdrop, new FrameLayout.LayoutParams(-1, -1));
+            View finish = new View(this);
+            finish.setBackground(translucentDock());
+            dock.addView(finish, new FrameLayout.LayoutParams(-1, -1));
+        }
+
+        GradientDrawable lensShape = glass(30, true);
+        View lens = new View(this);
+        lens.setBackground(lensShape);
+        FrameLayout.LayoutParams lensSize = new FrameLayout.LayoutParams(0, dp(54));
+        lensSize.topMargin = dp(6);
+        dock.addView(lens, lensSize);
+
+        LinearLayout buttons = row();
+        buttons.setPadding(dp(6), 0, dp(6), 0);
+        dock.addView(buttons, new FrameLayout.LayoutParams(-1, -1));
+        if (motion() && (scene == FestivalCalendar.DIWALI || scene == FestivalCalendar.CHRISTMAS)) {
+            buttons.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        }
+        for (int index = 0; index < TABS.length; index++) {
+            int destination = index;
+            boolean active = tab == index;
+            int tint = active ? color("#231127") : ink;
+            LinearLayout item = column();
+            item.setGravity(Gravity.CENTER);
+            item.addView(decoratedGlyph(SYMBOLS[index], tint), new LinearLayout.LayoutParams(dp(27), dp(27)));
+            TextView tabLabel = label(TABS[index], 10, tint, active);
+            tabLabel.setGravity(Gravity.CENTER);
+            item.addView(tabLabel, new LinearLayout.LayoutParams(-2, -2));
+            item.setContentDescription(TABS[index]);
+            item.setSelected(active);
+            buttons.addView(item, new LinearLayout.LayoutParams(0, -1, 1));
+            click(item, () -> navigate(destination));
+        }
+
+        if (scene == FestivalCalendar.CHRISTMAS) {
+            View sleigh = new SeasonalDockBorder(this, true, motion());
+            sleigh.setElevation(dp(10));
+            root.addView(sleigh, new FrameLayout.LayoutParams(contentWidth(592, 0), dp(100),
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+        } else if (scene == FestivalCalendar.DIWALI) {
+            dock.addView(new SeasonalDockBorder(this, false, motion()), new FrameLayout.LayoutParams(-1, -1));
+        } else if (scene == FestivalCalendar.BHOGI) {
+            FrameLayout.LayoutParams fireSize = new FrameLayout.LayoutParams(dp(45), dp(30),
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            fireSize.bottomMargin = -dp(6);
+            dock.addView(new BhogiFire(this, motion()), fireSize);
+        }
+        int from = previousTab;
+        int destination = tab;
+        previousTab = -1;
+        buttons.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            View target = buttons.getChildAt(destination);
+            int width = target.getWidth() - dp(4);
+            if (width <= 0) return;
+            if (lens.getLayoutParams().width != width) {
+                lensSize.width = width;
+                lens.setLayoutParams(lensSize);
+            }
+            float end = target.getLeft() + dp(2);
+            if (from >= 0 && motion() && oldR == oldL) {
+                float start = buttons.getChildAt(from).getLeft() + dp(2);
+                ValueAnimator slide = ValueAnimator.ofFloat(0f, 1f);
+                slide.setDuration(340);
+                slide.setInterpolator(new android.view.animation.DecelerateInterpolator());
+                slide.addUpdateListener(frame -> {
+                    float progress = (float) frame.getAnimatedValue();
+                    lens.setTranslationX(start + (end - start) * progress);
+                    lens.setScaleX(1 + .14f * (float) Math.sin(Math.PI * progress));
+                    lensShape.setCornerRadius(dp(30 - 10 * (float) Math.sin(Math.PI * progress)));
+                });
+                slide.start();
+            } else lens.setTranslationX(end);
+        });
+    }
+
+    private void navigate(int destination) {
+        if (tab == destination) return;
+        hideKeyboard();
+        selectedThreads.clear();
+        previousTab = tab;
+        tab = destination;
+        render();
+    }
+
+    private void people() {
+        if (selectedThreads.isEmpty()) heading("People", null);
+        else {
+            LinearLayout header = row();
+            header.setPadding(dp(16), 0, dp(14), 0);
+            header.addView(iconButton("close", "Clear selection", () -> { selectedThreads.clear(); render(); }));
+            header.addView(label(selectedThreads.size() + " selected", 20, ink, true), new LinearLayout.LayoutParams(0, -2, 1));
+            header.addView(iconButton("more", "Selected conversation actions", this::selectionActions));
+            page.addView(header, new LinearLayout.LayoutParams(-1, dp(68)));
+        }
+        LinearLayout list = scrollBody();
+        for (int index : orderedThreads()) {
+            JSONObject chat = conversations.optJSONObject(index);
+            if (!deleted(chat) && !phoneNumber(chat.optString("number")).isEmpty()) {
+                chatRow(list, index, preview(chat), chat.optInt("unread"));
+            }
+        }
+        if (list.getChildCount() == 0) {
+            TextView empty = label("No conversations with phone numbers", 16, muted, false);
+            empty.setPadding(dp(5), dp(10), dp(5), dp(10));
+            list.addView(empty);
+        }
+    }
+
+    private void compose() {
+        LinearLayout content = sheet("New conversation");
+        EditText name = glassInput("Name or number");
+        name.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_AUTO_COMPLETE);
+        content.addView(name, new LinearLayout.LayoutParams(-1, dp(50)));
+        LinearLayout results = column();
+        content.addView(results, new LinearLayout.LayoutParams(-1, -2));
+        showSheet(content);
+        watch(name, value -> findRecipients(results, value, true, false));
+        findRecipients(results, "", true, false);
+        name.requestFocus();
+        glassDialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE |
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        name.post(() -> getSystemService(android.view.inputmethod.InputMethodManager.class)
+            .showSoftInput(name, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT));
+    }
+
+    private void findRecipients(LinearLayout target, String input, boolean composeSheet, boolean hasConversations) {
+        cancelRecipientSearch();
+        target.removeAllViews();
+        String needle = input.trim();
+        if (checkSelfPermission(READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            actionTile(target, "Search saved contacts", "Allow contact access for live matches", () -> {
+                contactsPermissionResult = () -> {
+                    if (target.isAttachedToWindow()) findRecipients(target, input, composeSheet, hasConversations);
+                };
+                requestPermissions(new String[]{READ_CONTACTS}, CONTACTS_PERMISSION);
+            });
+            recipientFallback(target, needle, composeSheet, hasConversations, false);
+            return;
+        }
+        if (needle.isEmpty()) {
+            if (composeSheet) actionTile(target, "Choose contact", null, () -> {
+                glassDialog.dismiss();
+                chooseContact();
+            });
+            return;
+        }
+
+        android.os.CancellationSignal signal = new android.os.CancellationSignal();
+        contactSignal = signal;
+        queuedContactSearch = () -> contactWorker.execute(() -> {
+            java.util.List<Recipient> matches = queryRecipients(needle, signal);
+            contactHandler.post(() -> {
+                if (signal.isCanceled() || !target.isAttachedToWindow()) return;
+                if (!matches.isEmpty()) {
+                    section(target, "Saved contacts");
+                    for (Recipient result : matches) recipientRow(target, result, composeSheet);
+                }
+                recipientFallback(target, needle, composeSheet, hasConversations, !matches.isEmpty());
+            });
+        });
+        contactHandler.postDelayed(queuedContactSearch, 130);
+    }
+
+    private void cancelRecipientSearch() {
+        if (queuedContactSearch != null) contactHandler.removeCallbacks(queuedContactSearch);
+        if (contactSignal != null) contactSignal.cancel();
+    }
+
+    @Override protected void onDestroy() {
+        cancelRecipientSearch();
+        contactWorker.shutdownNow();
+        smsWorker.shutdownNow();
+        if (idleAnimationPage != null) idleAnimationPage.removeCallbacks(cacheIdleAnimationPage);
+        super.onDestroy();
+    }
+
+    private java.util.List<Recipient> queryRecipients(String input, android.os.CancellationSignal signal) {
+        java.util.List<Recipient> results = new java.util.ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        var phones = android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_FILTER_URI;
+        String nameColumn = android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME;
+        String numberColumn = android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER;
+        Uri uri = phones.buildUpon().appendPath(input).build();
+        try (android.database.Cursor cursor = getContentResolver().query(uri, new String[]{nameColumn, numberColumn},
+            null, null, nameColumn + " COLLATE LOCALIZED ASC", signal)) {
+            while (cursor != null && results.size() < 16 && cursor.moveToNext()) {
+                String name = cursor.getString(0);
+                String number = cursor.getString(1);
+                String normalized = normalizePhone(number);
+                if (normalized.isEmpty()) continue;
+                if (name == null || name.trim().isEmpty()) name = number;
+                if (seen.add(name + "\n" + normalized)) results.add(new Recipient(name, number));
+            }
+        } catch (android.os.OperationCanceledException | SecurityException ignored) {
+            return java.util.Collections.emptyList();
+        }
+        return results;
+    }
+
+    private void recipientRow(LinearLayout target, Recipient result, boolean composeSheet) {
+        LinearLayout row = row();
+        row.setBackground(glass(18, false));
+        LinearLayout details = column();
+        details.setPadding(dp(12), dp(7), dp(5), dp(7));
+        details.addView(label(result.name(), 16, ink, true));
+        details.addView(label(result.number(), 13, muted, false));
+        row.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
+        click(details, () -> {
+            if (composeSheet) glassDialog.dismiss();
+            openRecipient(result.name(), result.number());
+        });
+        row.addView(iconButton("send", "Send SMS to " + result.name(), () -> openSmsComposer(result.number())));
+        LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(-1, -2);
+        placement.bottomMargin = dp(5);
+        target.addView(row, placement);
+    }
+
+    private void recipientFallback(LinearLayout target, String needle, boolean composeSheet,
+                                   boolean hasConversations, boolean hasContacts) {
+        if (needle.isEmpty()) return;
+        String number = phoneNumber(needle);
+        if (!number.isEmpty()) {
+            if (hasContacts) return;
+            actionTile(target, "Send SMS to " + needle, null, () -> openSmsComposer(number));
+            if (!hasRecipientNumber(number)) actionTile(target, "New chat", needle, () -> {
+                if (composeSheet) glassDialog.dismiss();
+                openRecipient(needle, number);
+            });
+        } else if (!hasConversations && !hasContacts) {
+            if (!composeSheet) section(target, "No matching name, number, or message");
+            actionTile(target, "New chat", "Add a number to send an SMS", () -> {
+                if (composeSheet) glassDialog.dismiss();
+                openRecipient(needle, "");
+            });
+        }
+    }
+
+    private boolean hasRecipientNumber(String number) {
+        for (int index = 0; index < conversations.length(); index++) {
+            JSONObject chat = conversations.optJSONObject(index);
+            if (!deleted(chat) && number.equals(normalizePhone(chat.optString("number")))) return true;
+        }
+        return false;
+    }
+
+    private static String normalizePhone(String value) {
+        return value == null ? "" : android.telephony.PhoneNumberUtils.normalizeNumber(value);
+    }
+
+    private static String phoneNumber(String value) {
+        if (!value.matches("\\+?[0-9() .-]+")) return "";
+        String normalized = normalizePhone(value);
+        return normalized.matches("\\+?[0-9]{3,20}") ? normalized : "";
+    }
+
+    private void openSmsComposer(String number) {
+        if (!NativeSms.allowed(this)) {
+            openSmsComposer(number, "");
+            return;
+        }
+        if (glassDialog != null && glassDialog.isShowing()) glassDialog.dismiss();
+        JSONObject current = selectedChat < 0 ? null : conversations.optJSONObject(selectedChat);
+        if (current == null || !normalizePhone(number).equals(normalizePhone(current.optString("number")))) {
+            openRecipient(number, number);
+        }
+        focusComposer();
+    }
+
+    private void focusComposer() {
+        View field = root.findViewById(android.R.id.edit);
+        if (field == null) return;
+        field.requestFocus();
+        field.post(() -> getSystemService(android.view.inputmethod.InputMethodManager.class)
+            .showSoftInput(field, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT));
+    }
+
+    private void openSmsComposer(String number, String text) {
+        String address = normalizePhone(number);
+        if (address.isEmpty()) return;
+        if (NativeMms.isDefault(this)) { requestSmsSetupPermissions(); return; }
+        Intent intent = new Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", address, null));
+        if (!text.isEmpty()) intent.putExtra("sms_body", text);
+        try {
+            startActivity(intent);
+        } catch (android.content.ActivityNotFoundException unavailable) {
+            toast("No SMS app is available on this phone");
+        }
+    }
+
+    private void sendSms(JSONObject chat, String body) {
+        if (pendingSms != null) {
+            toast("A message is still sending");
+            return;
+        }
+        String number = phoneNumber(chat.optString("number"));
+        if (number.isEmpty()) {
+            toast("Enter a valid mobile number");
+            return;
+        }
+        int subscription = chat.optInt("subscription", android.telephony.SubscriptionManager.getDefaultSmsSubscriptionId());
+        try {
+            NativeSms.Queued queued = NativeSms.send(this, number, body, subscription);
+            pendingSms = new PendingSms(queued.id(), number, body, "", queued.timestamp());
+            pendingSmsRowId = queued.rowId();
+            watchSendTimeout(pendingSms);
+            draftText = "";
+            EditText input = root.findViewById(android.R.id.edit);
+            if (input != null) input.setText("");
+            showPendingSms(chat);
+            scrollConversationToEnd();
+            loadDeviceSms();
+        } catch (SecurityException | IllegalArgumentException | IllegalStateException | UnsupportedOperationException error) {
+            toast("SMS sending is unavailable");
+        }
+    }
+
+    private void sendMms(JSONObject chat, String caption) {
+        if (pendingSms != null) { toast("A message is still sending"); return; }
+        String number = phoneNumber(chat.optString("number"));
+        if (number.isEmpty()) { mobileNumberOptions(chat); return; }
+        if (!NativeSms.allowed(this)) { requestSmsSetupPermissions(); return; }
+        String token = java.util.UUID.randomUUID().toString();
+        pendingSms = new PendingSms(token, number, caption, attachment, System.currentTimeMillis());
+        pendingSmsRowId = 0;
+        watchSendTimeout(pendingSms);
+        int sub = chat.optInt("subscription", android.telephony.SubscriptionManager.getDefaultSmsSubscriptionId());
+        NativeMms.send(this, token, number, caption, new File(getFilesDir(), attachment), sub);
+        toast("Sending MMS…");
+    }
+
+    private void watchSendTimeout(PendingSms send) {
+        long limit = send.photo().isEmpty() ? 120_000 : 300_000;
+        long delay = Math.max(0, send.startedAt() + limit - System.currentTimeMillis());
+        new android.os.Handler(getMainLooper()).postDelayed(() -> {
+            if (isDestroyed() || pendingSms != send) return;
+            updateSendResult(sendResults, send.id());
+            if (pendingSms != send) return;
+            pendingSms = null;
+            pendingSmsRowId = 0;
+            loadDeviceSms();
+            if (hasWindowFocus()) toast("No send confirmation received");
+        }, delay);
+    }
+
+    private void updateSendResult(SharedPreferences settings, String id) {
+        if (pendingSms == null || !pendingSms.id().equals(id)) return;
+        String result = settings.getString(id, "");
+        if (result.isEmpty()) return;
+        PendingSms sent = pendingSms;
+        pendingSms = null;
+        pendingSmsRowId = 0;
+        settings.edit().remove(id).apply();
+        if (!"sent".equals(result)) { loadDeviceSms(); return; }
+        boolean photoSent = !sent.photo().isEmpty();
+        if (photoSent && sent.photo().equals(attachment)) attachment = "";
+        if (photoSent) removeFile(sent.photo());
+        JSONObject chat = selectedChat < 0 ? null : conversations.optJSONObject(selectedChat);
+        if (photoSent && chat != null && sent.number().equals(normalizePhone(chat.optString("number"))) &&
+            draftText.trim().equals(sent.body())) {
+            draftText = "";
+            EditText composer = root.findViewById(android.R.id.edit);
+            if (composer != null) composer.setText("");
+        }
+        if (photoSent) render();
+        loadDeviceSms();
+    }
+
+    private void openRecipient(String name, String number) {
+        String normalized = normalizePhone(number);
+        for (int index : orderedThreads()) {
+            JSONObject chat = conversations.optJSONObject(index);
+            if (deleted(chat)) continue;
+            String saved = normalizePhone(chat.optString("number"));
+            if ((!normalized.isEmpty() && saved.equals(normalized)) ||
+                (normalized.isEmpty() && chat.optString("name").equalsIgnoreCase(name))) {
+                openChat(index);
+                return;
+            }
+        }
+        addChat(name, "", "", "SMS", 0);
+        JSONObject chat = conversations.optJSONObject(conversations.length() - 1);
+        if (!number.isEmpty()) put(chat, "number", number);
+        put(chat, "activity", System.currentTimeMillis());
+        openChat(conversations.length() - 1);
+    }
+
+    private void openChat(int index) {
+        hideKeyboard();
+        selectedChat = index;
+        openingConversation = true;
+        draftText = "";
+        attachment = "";
+        markRead(conversations.optJSONObject(index));
+        save();
+        render();
+    }
+
+    private void conversation() {
+        JSONObject chat = conversations.optJSONObject(selectedChat);
+        LinearLayout header = row();
+        header.setPadding(dp(6), 0, dp(8), 0);
+        View back = iconButton("back", "Back", this::back);
+        header.addView(back, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        LinearLayout identity = column();
+        identity.setPadding(dp(8), 0, dp(3), 0);
+        TextView name = label(chat.optString("name"), 18, ink, true);
+        name.setSingleLine();
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        identity.addView(name);
+        String number = chat.optString("number").trim();
+        TextView mobile = label(number.isEmpty() ? "Add mobile number" : number, 12, muted, false);
+        mobile.setSingleLine();
+        mobile.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        identity.addView(mobile);
+        if (!deviceChat(chat)) click(identity, () -> {
+            JSONObject current = conversations.optJSONObject(selectedChat);
+            if (current != null && !deviceChat(current)) mobileNumberOptions(current);
+        });
+        header.addView(identity, new LinearLayout.LayoutParams(0, -2, 1));
+        header.setBackground(glass(24, false));
+        header.addView(simButton(chat));
+        header.addView(iconButton("more", "Conversation options", () -> {
+            JSONObject current = conversations.optJSONObject(selectedChat);
+            if (current != null) conversationOptions(current);
+        }));
+        page.addView(header, new LinearLayout.LayoutParams(-1, dp(62)));
+
+        FrameLayout canvas = new FrameLayout(this);
+        page.addView(canvas, new LinearLayout.LayoutParams(-1, 0, 1));
+        FrameLayout wallpaperLayer = new FrameLayout(this);
+        wallpaperLayer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        FrameLayout.LayoutParams wallpaperBounds = new FrameLayout.LayoutParams(-1, -1);
+        wallpaperBounds.topMargin = dp(62);
+        root.addView(wallpaperLayer, 0, wallpaperBounds);
+        String wallpaper = chat.optString("photo");
+        Landscape backdrop;
+        if (wallpaper.isEmpty()) {
+            int storedWallpaper = chat.optInt("wallpaper", -1);
+            int artwork = storedWallpaper < 0 ? scene : storedWallpaper;
+            backdrop = addLandscape(wallpaperLayer, artwork, motion());
+        } else {
+            backdrop = null;
+            ImageView photo = new ImageView(this);
+            photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            photo.setImageURI(Uri.fromFile(new File(getFilesDir(), wallpaper)));
+            wallpaperLayer.addView(photo, new FrameLayout.LayoutParams(-1, -1));
+        }
+        View scrim = new View(this);
+        scrim.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        scrim.setBackground(wallpaperFade(
+            dark ? new int[]{255, 125, 0, 0, 116, 242, 255} : new int[]{255, 83, 0, 0, 78, 218, 255},
+            new float[]{0, .06f, .19f, .53f, .76f, .96f, 1}));
+        wallpaperLayer.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        if (backdrop != null) scroll.setOnTouchListener((view, event) -> {
+            if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) backdrop.pulse(event.getX(), event.getY());
+            return false;
+        });
+        canvas.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout bubbles = column();
+        bubbles.setGravity(Gravity.BOTTOM);
+        bubbles.setPadding(dp(13), dp(18), dp(13), dp(12));
+        scroll.addView(bubbles);
+        conversationScroll = scroll;
+        conversationBubbles = bubbles;
+        drawConversationMessages(chat);
+        bubbles.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (pinConversationTail) scrollConversationToEnd();
+        });
+        scrollConversationToEnd();
+
+        LinearLayout composer = row();
+        composer.setPadding(dp(8), dp(5), dp(5), dp(5));
+        composer.setBackground(glass(34, false));
+        composer.setElevation(dp(6));
+        EditText draft = glassInput("Write a message");
+        draft.setId(android.R.id.edit);
+        draft.setText(draftText);
+        watch(draft, value -> draftText = value);
+        draft.setTextSize(15);
+        draft.setSingleLine(false);
+        draft.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        draft.setMaxLines(4);
+        draft.setPadding(dp(15), dp(8), dp(15), dp(8));
+        draft.setBackgroundTintList(null);
+        draft.setBackground(shape(panel, 24));
+        View photoButton = iconButton("image", attachment.isEmpty() ? "Attach photo" : "Remove attached photo", () -> {
+            if (pendingSms != null && !pendingSms.photo().isEmpty()) { toast("The photo is still sending"); return; }
+            if (attachment.isEmpty()) pick(PICK_IMAGE, "image/*");
+            else {
+                new File(getFilesDir(), attachment).delete();
+                attachment = "";
+                render();
+            }
+        });
+        if (!deviceChat(chat) || !chat.optString("number").isEmpty()) composer.addView(photoButton);
+        if (!attachment.isEmpty()) draft.setHint("Photo attached · Add caption");
+        composer.addView(draft, new LinearLayout.LayoutParams(0, -2, 1));
+        Runnable sendDraft = () -> {
+            JSONObject recipient = conversations.optJSONObject(selectedChat);
+            if (recipient == null) return;
+            String body = draft.getText().toString().trim();
+            if (!attachment.isEmpty()) {
+                sendMms(recipient, body);
+                return;
+            }
+            if (!recipient.optString("number").isEmpty()) {
+                if (!body.isEmpty()) {
+                    if (NativeSms.allowed(this)) sendSms(recipient, body);
+                    else openSmsComposer(recipient.optString("number"), body);
+                } else focusComposer();
+                return;
+            }
+            if (deviceChat(recipient)) toast("This sender does not accept replies");
+            else mobileNumberOptions(recipient);
+        };
+        draft.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
+        draft.setOnEditorActionListener((view, action, event) -> {
+            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEND) return false;
+            sendDraft.run();
+            return true;
+        });
+        View send = festivalButton("send", "Send message", true, sendDraft);
+        LinearLayout.LayoutParams sendParams = new LinearLayout.LayoutParams(dp(46), dp(46));
+        sendParams.leftMargin = dp(8);
+        composer.addView(send, sendParams);
+        FrameLayout.LayoutParams composerSize = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        composerSize.setMargins(dp(10), 0, dp(10), dp(10));
+        canvas.addView(composer, composerSize);
+        if (openingConversation && motion()) {
+            enter(bubbles, 9, 210);
+            enter(composer, 13, 230);
+        }
+        openingConversation = false;
+        composer.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            FrameLayout.LayoutParams viewport = (FrameLayout.LayoutParams) scroll.getLayoutParams();
+            int bottom = view.getHeight() + dp(10);
+            if (viewport.bottomMargin != bottom) {
+                boolean follow = pinConversationTail || nearConversationEnd();
+                viewport.bottomMargin = bottom;
+                scroll.setLayoutParams(viewport);
+                if (follow) scrollConversationToEnd();
+            }
+        });
+        scroll.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (pinConversationTail || b - t < oldB - oldT &&
+                bubbles.getHeight() - (oldB - oldT) - scroll.getScrollY() <= dp(24)) {
+                scrollConversationToEnd();
+            }
+        });
+    }
+
+    private Landscape addLandscape(FrameLayout container, int style, boolean animate) {
+        boolean separateParticles = animate && style == FestivalCalendar.DIWALI;
+        if (separateParticles) {
+            Landscape staticScene = new Landscape(this, style, !dark, false, wideWindow());
+            staticScene.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+            container.addView(staticScene, new FrameLayout.LayoutParams(-1, -1));
+        }
+        Landscape landscape = new Landscape(this, style, !dark, animate, wideWindow(), separateParticles);
+        container.addView(landscape, new FrameLayout.LayoutParams(-1, -1));
+        return landscape;
+    }
+
+    private void drawConversationMessages(JSONObject chat) {
+        LinearLayout bubbles = conversationBubbles;
+        bubbles.removeAllViews();
+        JSONArray messages = chat.optJSONArray("messages");
+        if (festival >= 0 && messages.length() > 0) {
+            TextView date = label(FESTIVALS[festival], 11, ink, true);
+            date.setGravity(Gravity.CENTER);
+            date.setBackground(glass(30, false));
+            date.setPadding(dp(12), dp(5), dp(12), dp(5));
+            LinearLayout.LayoutParams dateParams = new LinearLayout.LayoutParams(-2, -2);
+            dateParams.gravity = Gravity.CENTER_HORIZONTAL;
+            dateParams.bottomMargin = dp(9);
+            bubbles.addView(date, dateParams);
+        }
+        for (int i = 0; i < messages.length(); i++) {
+            JSONObject item = messages.optJSONObject(i);
+            if (!deleted(item)) addBubble(bubbles, item);
+        }
+        showPendingSms(chat);
+    }
+
+    private void showPendingSms(JSONObject chat) {
+        if (conversationBubbles == null || pendingSms == null || !pendingSms.photo().isEmpty() ||
+            !android.telephony.PhoneNumberUtils.compare(chat.optString("number"), pendingSms.number())) return;
+        JSONArray messages = chat.optJSONArray("messages");
+        for (int i = messages.length() - 1; i >= 0; i--) {
+            JSONObject item = messages.optJSONObject(i);
+            if (pendingSmsRowId > 0 && item.optLong("smsId") == pendingSmsRowId) return;
+            if (pendingSmsRowId == 0 && item.optBoolean("outgoing") &&
+                item.optLong("receivedAt") >= pendingSms.startedAt() && pendingSms.body().equals(item.optString("body"))) return;
+        }
+        String time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT)
+            .format(new java.util.Date(pendingSms.startedAt()));
+        JSONObject preview = message(pendingSms.body(), time, true);
+        put(preview, "sendStatus", "Sending…");
+        View bubble = addBubble(conversationBubbles, preview);
+        bubble.setOnLongClickListener(null);
+        bubble.setLongClickable(false);
+    }
+
+    private boolean nearConversationEnd() {
+        return conversationBubbles.getHeight() - conversationScroll.getHeight() -
+            conversationScroll.getScrollY() <= dp(24);
+    }
+
+    private record ScrollAnchor(Object message, int offset, int scrollY) {}
+
+    private ScrollAnchor rememberConversationPosition() {
+        int scrollY = conversationScroll.getScrollY();
+        for (int i = 0; i < conversationBubbles.getChildCount(); i++) {
+            View item = conversationBubbles.getChildAt(i);
+            if (item.getTag() != null && item.getBottom() > scrollY) {
+                return new ScrollAnchor(item.getTag(), item.getTop() - scrollY, scrollY);
+            }
+        }
+        return new ScrollAnchor(null, 0, scrollY);
+    }
+
+    private void restoreConversationPosition(ScrollAnchor anchor) {
+        ScrollView viewport = conversationScroll;
+        var observer = viewport.getViewTreeObserver();
+        observer.addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                if (observer.isAlive()) observer.removeOnPreDrawListener(this);
+                if (viewport != conversationScroll || pinConversationTail) return true;
+                View item = anchor.message() == null ? null : conversationBubbles.findViewWithTag(anchor.message());
+                viewport.scrollTo(0, item == null ? anchor.scrollY() : item.getTop() - anchor.offset());
+                return true;
+            }
+        });
+    }
+
+    private void scrollConversationToEnd() {
+        ScrollView scroll = conversationScroll;
+        if (scroll == null) return;
+        pinConversationTail = true;
+        scroll.post(() -> {
+            if (scroll != conversationScroll) return;
+            if (scroll.isLayoutRequested() || conversationBubbles.isLayoutRequested()) return;
+            scroll.scrollTo(0, Math.max(0, conversationBubbles.getHeight() - scroll.getHeight()));
+            pinConversationTail = false;
+        });
+    }
+
+    private boolean hasTransport(JSONObject chat, boolean mms) {
+        if (!deviceChat(chat)) return (mms ? "MMS" : "SMS").equals(chat.optString("transport"));
+        JSONArray messages = chat.optJSONArray("messages");
+        for (int i = 0; i < messages.length(); i++) {
+            JSONObject message = messages.optJSONObject(i);
+            if (!deleted(message) && message.has("mmsId") == mms) return true;
+        }
+        return false;
+    }
+
+    private void playMmsMedia(Uri uri) {
+        LinearLayout content = sheet("MMS attachment");
+        android.widget.VideoView player = new android.widget.VideoView(this);
+        android.widget.MediaController controller = new android.widget.MediaController(this);
+        controller.setAnchorView(player);
+        player.setMediaController(controller);
+        player.setOnErrorListener((view, what, extra) -> { toast("Could not play this attachment"); return true; });
+        content.addView(player, new LinearLayout.LayoutParams(-1, dp(240)));
+        showSheet(content);
+        glassDialog.setOnDismissListener(dialog -> player.stopPlayback());
+        player.setVideoURI(uri);
+        player.start();
+    }
+
+    private View addBubble(LinearLayout bubbles, JSONObject message) {
+        boolean outgoing = message.optBoolean("outgoing");
+        LinearLayout bubble = column();
+        bubble.setTag(message.has("smsId") ? Long.valueOf(message.optLong("smsId")) : message);
+        bubble.setPadding(dp(14), dp(9), dp(14), dp(6));
+        bubble.setBackground(glass(22, outgoing));
+        int bubbleInk = outgoing ? color("#1E1023") : ink;
+        TextView body = label(message.optString("body"), 16, bubbleInk, false);
+        body.setMaxWidth(dp(Math.max(104, Math.min(wideWindow() ? 460 : 258,
+            getResources().getConfiguration().screenWidthDp - 62))));
+        int imageWidth = dp(Math.max(80, Math.min(wideWindow() ? 300 : 206,
+            getResources().getConfiguration().screenWidthDp - 62)));
+        int imageHeight = Math.round(imageWidth * .71f);
+        String image = message.optString("image");
+        if (!image.isEmpty()) {
+            ImageView photo = new ImageView(this);
+            photo.setContentDescription("Attached photo");
+            photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            photo.setImageURI(Uri.fromFile(new File(getFilesDir(), image)));
+            bubble.addView(photo, new LinearLayout.LayoutParams(imageWidth, imageHeight));
+        }
+        JSONArray media = message.optJSONArray("media");
+        if (media != null) for (int i = 0; i < media.length(); i++) {
+            JSONObject part = media.optJSONObject(i);
+            if (part == null) continue;
+            Uri uri = Uri.parse(part.optString("uri"));
+            String type = part.optString("type");
+            if (type.startsWith("image/")) {
+                ImageView photo = new ImageView(this);
+                photo.setContentDescription("MMS photo");
+                photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                try {
+                    photo.setImageBitmap(android.graphics.ImageDecoder.decodeBitmap(
+                        android.graphics.ImageDecoder.createSource(getContentResolver(), uri),
+                        (decoder, info, source) -> {
+                            int largest = Math.max(info.getSize().getWidth(), info.getSize().getHeight());
+                            decoder.setTargetSampleSize(Math.max(1, (largest + 639) / 640));
+                        }));
+                } catch (java.io.IOException | RuntimeException error) {
+                    photo.setContentDescription("Photo unavailable");
+                }
+                bubble.addView(photo, new LinearLayout.LayoutParams(imageWidth, imageHeight));
+            } else {
+                TextView play = label(type.startsWith("video/") ? "Play video" : "Play audio", 14, bubbleInk, true);
+                click(play, () -> playMmsMedia(uri));
+                bubble.addView(play);
+            }
+        }
+        bubble.addView(body);
+        if (message.has("mmsDownloadSender") && !deleted(message) && NativeMms.isDefault(this)) {
+            TextView download = label("Download MMS", 14, bubbleInk, true);
+            click(download, () -> {
+                NativeMms.retry(this, message.optLong("mmsId"), message.optString("mmsDownloadSender"));
+                toast("Downloading MMS…");
+            });
+            bubble.addView(download);
+        }
+        String stamp = message.optString("time");
+        String status = message.optString("sendStatus");
+        if (!status.isEmpty()) stamp = status + " · " + stamp;
+        if (festival >= 0) stamp = FESTIVAL_MARKS[festival] + "  " + stamp;
+        TextView time = label(stamp, 10, outgoing ? color("#422A49") : muted, false);
+        time.setGravity(Gravity.RIGHT);
+        bubble.addView(time);
+        LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(-2, -2);
+        placement.gravity = outgoing ? Gravity.RIGHT : Gravity.LEFT;
+        placement.topMargin = dp(8);
+        bubbles.addView(bubble, placement);
+        bubble.setOnLongClickListener(view -> {
+            String otp = otp(message);
+            String copy = otp.isEmpty() ? "Copy text" : "Copy OTP";
+            menu("Message actions", new String[]{copy, "Delete message"}, -1, choice -> {
+                if (choice == 0) copyText(otp.isEmpty() ? message.optString("body") : otp, !otp.isEmpty());
+                else {
+                    JSONObject chat = conversations.optJSONObject(selectedChat);
+                    setMessageDeleted(chat, message, System.currentTimeMillis());
+                    chat.remove("preview");
+                    save();
+                    render();
+                }
+            });
+            return true;
+        });
+        return bubble;
+    }
+
+    private void enter(View view, int distance, int duration) {
+        view.setAlpha(.65f);
+        view.setTranslationY(dp(distance));
+        view.animate().translationY(0).alpha(1).setDuration(duration)
+            .setInterpolator(new android.view.animation.PathInterpolator(.2f, .7f, .1f, 1f)).start();
+    }
+
+    private View selectionBadge() {
+        TextView badge = pill("✓", true);
+        badge.setTextSize(21);
+        return badge;
+    }
+
+    private void selectThread(int index) {
+        if (!selectedThreads.add(index)) selectedThreads.remove(index);
+        render();
+    }
+
+    private void selectionActions() {
+        LinearLayout content = sheet("Selected conversations");
+        actionTile(content, "Mark as read", null, () -> applyConversationSelection(this::markRead));
+        addSelectedFlagActions(content, "pinned", "Pin", "Unpin");
+        addSelectedFlagActions(content, "favorite", "Add to favorites", "Remove from favorites");
+        actionTile(content, "Move to recently deleted", null, () -> {
+            long now = System.currentTimeMillis();
+            applyConversationSelection(chat -> putThreadFlag(chat, "deletedAt", now));
+        });
+        showSheet(content);
+    }
+
+    private void addSelectedFlagActions(LinearLayout content, String key, String enableLabel, String disableLabel) {
+        boolean enabled = false;
+        boolean disabled = false;
+        for (int index : selectedThreads) {
+            JSONObject chat = conversations.optJSONObject(index);
+            if (chat == null || deleted(chat)) continue;
+            if (chat.optBoolean(key)) enabled = true;
+            else disabled = true;
+        }
+        if (disabled) actionTile(content, enableLabel, null,
+            () -> applyConversationSelection(chat -> putThreadFlag(chat, key, true)));
+        if (enabled) actionTile(content, disableLabel, null,
+            () -> applyConversationSelection(chat -> putThreadFlag(chat, key, false)));
+    }
+
+    private void applyConversationSelection(java.util.function.Consumer<JSONObject> action) {
+        for (int index : selectedThreads) {
+            JSONObject chat = conversations.optJSONObject(index);
+            if (chat != null && !deleted(chat)) action.accept(chat);
+        }
+        selectedThreads.clear();
+        save();
+        glassDialog.dismiss();
+        render();
+    }
+
+    private void conversationOptions(JSONObject chat) {
+        LinearLayout content = sheet("Conversation options");
+        actionTile(content, "Conversation wallpaper", "Choose a photo or theme", () -> {
+            glassDialog.dismiss();
+            wallpapers();
+        });
+        boolean pinned = chat.optBoolean("pinned");
+        String pinAction = pinned ? "Unpin conversation" : "Pin conversation";
+        actionTile(content, pinAction, null, () -> changeConversationFlag(chat, "pinned", !pinned));
+        boolean favorite = chat.optBoolean("favorite");
+        String favoriteAction = favorite ? "Remove from favorites" : "Add to favorites";
+        actionTile(content, favoriteAction, null, () -> changeConversationFlag(chat, "favorite", !favorite));
+        if (!deviceChat(chat)) {
+            actionTile(content, "Mark as unread", null, () -> {
+                put(chat, "unread", 1);
+                save();
+                glassDialog.dismiss();
+                back();
+            });
+        }
+        String number = chat.optString("number");
+        if (!number.isEmpty()) actionTile(content, "Send SMS", null, () -> {
+            glassDialog.dismiss();
+            openSmsComposer(number);
+        });
+        else if (!deviceChat(chat)) actionTile(content, "Add mobile number", null, () -> {
+            glassDialog.dismiss();
+            mobileNumberOptions(chat);
+        });
+        actionTile(content, "Move to recently deleted", null, () -> {
+            putThreadFlag(chat, "deletedAt", System.currentTimeMillis());
+            save();
+            glassDialog.dismiss();
+            back();
+        });
+        showSheet(content);
+    }
+
+    private void changeConversationFlag(JSONObject chat, String key, boolean value) {
+        putThreadFlag(chat, key, value);
+        save();
+        glassDialog.dismiss();
+        render();
+    }
+
+    private static boolean deleted(JSONObject item) { return item.optLong("deletedAt") > 0; }
+
+    private static String otp(JSONObject message) {
+        return message.optBoolean("outgoing") ? "" : OtpCodes.find(message.optString("body"));
+    }
+
+    private boolean hasOtp(JSONObject chat) {
+        JSONArray messages = chat.optJSONArray("messages");
+        for (int i = 0; i < messages.length(); i++) {
+            JSONObject item = messages.optJSONObject(i);
+            if (!deleted(item) && !otp(item).isEmpty()) return true;
+        }
+        return false;
+    }
+
+    private void copyText(String value, boolean sensitive) {
+        SmsNotifications.copy(this, value, sensitive);
+    }
+
+    private void cleanUp(boolean canCompact) {
+        long now = System.currentTimeMillis();
+        boolean auto = prefs.getBoolean("otpCleanup", false);
+        boolean changed = false;
+        for (int i = conversations.length() - 1; i >= 0; i--) {
+            JSONObject chat = conversations.optJSONObject(i);
+            if (deviceChat(chat)) {
+                if (auto && !deleted(chat)) moveExpiredCarrierOtps(chat, now);
+                continue;
+            }
+            if (canCompact && deleted(chat) && now - chat.optLong("deletedAt") >= 30 * DAY) {
+                removeFile(chat.optString("photo"));
+                JSONArray messages = chat.optJSONArray("messages");
+                for (int j = 0; j < messages.length(); j++) removeFile(messages.optJSONObject(j).optString("image"));
+                conversations.remove(i);
+                changed = true;
+                continue;
+            }
+            JSONArray messages = chat.optJSONArray("messages");
+            for (int j = messages.length() - 1; j >= 0; j--) {
+                JSONObject item = messages.optJSONObject(j);
+                long deletedAt = item.optLong("deletedAt");
+                if (deletedAt > 0 && now - deletedAt >= 30 * DAY) {
+                    removeFile(item.optString("image"));
+                    messages.remove(j);
+                    changed = true;
+                } else if (deletedAt == 0 && !deleted(chat) && !otp(item).isEmpty()) {
+                    if (!item.has("receivedAt")) {
+                        put(item, "receivedAt", now);
+                        changed = true;
+                    } else if (auto && !item.optBoolean("keepOtp") && now - item.optLong("receivedAt") >= DAY) {
+                        put(item, "deletedAt", now);
+                        chat.remove("preview");
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if (changed) save();
+        if (observingSms) {
+            collectCarrierTrash(now);
+            scheduleTrashDeadline(now);
+        }
+    }
+
+    private void moveExpiredCarrierOtps(JSONObject chat, long now) {
+        JSONArray messages = chat.optJSONArray("messages");
+        JSONObject flags = deviceState.optJSONObject(chat.optString("threadKey"));
+        JSONObject kept = flags == null ? null : flags.optJSONObject("keptOtps");
+        JSONObject removed = flags == null ? null : flags.optJSONObject("messages");
+        int archived = 0;
+        for (int i = 0; i < messages.length(); i++) {
+            JSONObject item = messages.optJSONObject(i);
+            long received = item.optLong("receivedAt");
+            String id = item.optString("smsId");
+            if (item.optLong("smsId") <= 0 || deleted(item) || received <= 0 || now - received < DAY ||
+                kept != null && kept.optBoolean(id) || otp(item).isEmpty()) continue;
+            if (removed == null) {
+                removed = new JSONObject();
+                put(flagsFor(chat), "messages", removed);
+            }
+            put(item, "deletedAt", now);
+            put(removed, id, now);
+            archived++;
+            if (item.optBoolean("providerUnread")) put(chat, "unread", Math.max(0, chat.optInt("unread") - 1));
+        }
+        if (archived > 0) persistDeviceFlags();
+    }
+
+    private void checkTrashDeadline() {
+        if (!observingSms || isDestroyed()) return;
+        loadDeviceSms();
+    }
+
+    private void scheduleTrashDeadline(long now) {
+        contactHandler.removeCallbacks(checkTrashAfterDelay);
+        long next = retryCarrierTrashAt > now ? retryCarrierTrashAt : Long.MAX_VALUE;
+        boolean otpAuto = prefs.getBoolean("otpCleanup", false);
+        for (int i = 0; i < conversations.length(); i++) {
+            JSONObject chat = conversations.optJSONObject(i);
+            long deletedAt = chat.optLong("deletedAt");
+            if (deletedAt > 0 && deletedAt != DISCARDED && deletedAt <= Long.MAX_VALUE - CarrierTrash.RETENTION &&
+                deletedAt + CarrierTrash.RETENTION > now) next = Math.min(next, deletedAt + CarrierTrash.RETENTION);
+            JSONArray messages = chat.optJSONArray("messages");
+            JSONObject flags = deviceChat(chat) ? deviceState.optJSONObject(chat.optString("threadKey")) : null;
+            JSONObject kept = flags == null ? null : flags.optJSONObject("keptOtps");
+            for (int j = 0; j < messages.length(); j++) {
+                JSONObject item = messages.optJSONObject(j);
+                long removed = item.optLong("deletedAt");
+                if (removed > 0 && removed != DISCARDED && removed <= Long.MAX_VALUE - CarrierTrash.RETENTION &&
+                    removed + CarrierTrash.RETENTION > now) next = Math.min(next, removed + CarrierTrash.RETENTION);
+                long received = item.optLong("receivedAt");
+                if (otpAuto && !deleted(chat) && removed == 0 && received > 0 && received + DAY > now &&
+                    !item.optBoolean("keepOtp") && (kept == null || !kept.optBoolean(item.optString("smsId"))) &&
+                    !otp(item).isEmpty()) next = Math.min(next, received + DAY);
+            }
+        }
+        if (observingSms && next != Long.MAX_VALUE) contactHandler.postDelayed(checkTrashAfterDelay, Math.max(50, next - now));
+    }
+
+    private void collectCarrierTrash(long now) {
+        if (purgingCarrierTrash || now < retryCarrierTrashAt || smsWorker.isShutdown() || !NativeMms.isDefault(this)) return;
+        var requests = CarrierTrash.pending(deviceState, now);
+        if (requests.isEmpty()) return;
+        purgingCarrierTrash = true;
+        var context = getApplicationContext();
+        smsWorker.execute(() -> {
+            var done = new java.util.ArrayList<CarrierTrash.Purge>();
+            for (CarrierTrash.Purge request : requests) {
+                if (!NativeMms.isDefault(context)) break;
+                try {
+                    request.delete(context.getContentResolver());
+                    done.add(request);
+                } catch (RuntimeException unavailable) {
+                    android.util.Log.w("PixelSms", "Carrier trash could not be purged", unavailable);
+                }
+            }
+            runOnUiThread(() -> {
+                purgingCarrierTrash = false;
+                if (done.size() != requests.size()) retryCarrierTrashAt = System.currentTimeMillis() + 60_000;
+                if (isDestroyed()) return;
+                for (CarrierTrash.Purge request : done) CarrierTrash.finish(deviceState, request);
+                if (!done.isEmpty()) {
+                    persistDeviceFlags();
+                    loadDeviceSms();
+                }
+                scheduleTrashDeadline(System.currentTimeMillis());
+            });
+        });
+    }
+
+    private void removeFile(String name) {
+        if (!name.isEmpty()) new File(getFilesDir(), name).delete();
+    }
+
+    private static final long DISCARDED = Long.MAX_VALUE;
+
+    private record TrashEntry(JSONObject chat, JSONObject message) {
+        long deletedAt() {
+            return (message == null ? chat : message).optLong("deletedAt");
+        }
+
+        String key() {
+            String thread = deviceChat(chat) ? "sms:" + chat.optString("threadKey") :
+                "local:" + System.identityHashCode(chat);
+            if (message == null) return thread;
+            String id = deviceChat(chat) ? message.optString("smsId") :
+                Integer.toString(System.identityHashCode(message));
+            return thread + "/" + id;
+        }
+    }
+
+    private static boolean inTrash(JSONObject item, long cutoff) {
+        long stamp = item.optLong("deletedAt");
+        return stamp > cutoff && stamp != DISCARDED;
+    }
+
+    private java.util.List<TrashEntry> trashEntries() {
+        long cutoff = System.currentTimeMillis() - 30 * DAY;
+        var entries = new java.util.ArrayList<TrashEntry>();
+        for (int i = 0; i < conversations.length(); i++) {
+            JSONObject chat = conversations.optJSONObject(i);
+            if (deleted(chat) && !inTrash(chat, cutoff)) continue;
+            if (inTrash(chat, cutoff)) entries.add(new TrashEntry(chat, null));
+            JSONArray messages = chat.optJSONArray("messages");
+            for (int j = 0; j < messages.length(); j++) {
+                JSONObject message = messages.optJSONObject(j);
+                if (inTrash(message, cutoff)) entries.add(new TrashEntry(chat, message));
+            }
+        }
+        return entries;
+    }
+
+    private void recentlyDeleted() {
+        showTrash(new java.util.LinkedHashSet<>());
+    }
+
+    private void showTrash(java.util.Set<String> selection) {
+        cleanUp(false);
+        if (glassDialog != null && glassDialog.isShowing()) glassDialog.dismiss();
+        java.util.List<TrashEntry> entries = trashEntries();
+        entries.sort(java.util.Comparator.comparingLong(TrashEntry::deletedAt).reversed());
+        selection.retainAll(entries.stream().map(TrashEntry::key).collect(java.util.stream.Collectors.toSet()));
+        LinearLayout content = sheet("Recently deleted");
+        LinearLayout heading = (LinearLayout) content.getChildAt(0);
+        TextView title = (TextView) heading.getChildAt(0);
+        LinearLayout actions = column();
+        content.addView(actions);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setId(android.R.id.list);
+        scroll.setFillViewport(true);
+        LinearLayout items = column();
+        scroll.addView(items);
+        content.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        var rowUpdates = new java.util.ArrayList<Runnable>();
+        Runnable update = () -> {
+            title.setText(selection.isEmpty() ? "Recently deleted" : selection.size() + " selected");
+            actions.removeAllViews();
+            if (!selection.isEmpty()) {
+                actionTile(actions, "Restore selected", null, () -> applyTrash(java.util.Set.copyOf(selection), true));
+                actionTile(actions, "Delete selected", null, () -> {
+                    var snapshot = new java.util.LinkedHashSet<>(selection);
+                    int offset = scroll.getScrollY();
+                    confirmDiscard(snapshot, () -> {
+                        showTrash(snapshot);
+                        ScrollView restored = glassDialog.findViewById(android.R.id.list);
+                        if (restored != null) restored.post(() -> restored.scrollTo(0, offset));
+                    });
+                });
+                actionTile(actions, "Clear selection", null, () -> {
+                    selection.clear();
+                    title.setText("Recently deleted");
+                    actions.removeAllViews();
+                    for (Runnable repaint : rowUpdates) repaint.run();
+                });
+            } else if (!entries.isEmpty()) {
+                TextView hint = label("Tap to preview. Touch and hold to select.", 13, muted, false);
+                hint.setPadding(dp(8), 0, dp(8), dp(10));
+                actions.addView(hint);
+            }
+            for (Runnable repaint : rowUpdates) repaint.run();
+        };
+        for (TrashEntry entry : entries) {
+            JSONObject message = entry.message();
+            String key = entry.key();
+            LinearLayout line = row();
+            line.setPadding(dp(12), dp(10), dp(12), dp(10));
+            LinearLayout copy = column();
+            copy.addView(label(entry.chat().optString("name"), 16, ink, true));
+            TextView detail = label(message == null ? "Deleted conversation" :
+                message.optString("body", "Photo"), 13, muted, false);
+            detail.setMaxLines(2);
+            detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            copy.addView(detail);
+            line.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
+            View badge = selectionBadge();
+            badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            line.addView(badge, new LinearLayout.LayoutParams(dp(29), dp(29)));
+            rowUpdates.add(() -> {
+                boolean active = selection.contains(key);
+                line.setSelected(active);
+                line.setBackground(glass(16, active));
+                badge.setVisibility(active ? View.VISIBLE : View.GONE);
+            });
+            Runnable select = () -> {
+                if (!selection.add(key)) selection.remove(key);
+                update.run();
+            };
+            click(line, () -> {
+                if (selection.isEmpty()) showTrashPreview(entry);
+                else select.run();
+            });
+            line.setOnLongClickListener(view -> { select.run(); return true; });
+            LinearLayout.LayoutParams spacing = new LinearLayout.LayoutParams(-1, -2);
+            spacing.bottomMargin = dp(6);
+            items.addView(line, spacing);
+        }
+        if (entries.isEmpty()) items.addView(label("No recently deleted conversations or messages", 14, muted, false));
+        update.run();
+        showSheet(content, true);
+    }
+
+    private void showTrashPreview(TrashEntry entry) {
+        glassDialog.dismiss();
+        JSONObject message = entry.message();
+        LinearLayout content = sheet(message == null ? "Deleted conversation" : "Deleted message");
+        section(content, entry.chat().optString("name"));
+        actionTile(content, "Restore", null, () -> applyTrash(java.util.Collections.singleton(entry.key()), true));
+        actionTile(content, "Delete permanently", null, () ->
+            confirmDiscard(java.util.Collections.singleton(entry.key()), () -> showTrashPreview(entry)));
+        actionTile(content, "Back to recently deleted", null, this::recentlyDeleted);
+        LinearLayout preview = column();
+        if (message == null) {
+            JSONArray messages = entry.chat().optJSONArray("messages");
+            for (int i = 0; i < messages.length(); i++) {
+                JSONObject item = messages.optJSONObject(i);
+                if (!deleted(item)) addTrashPreviewText(preview, item);
+            }
+        } else addTrashPreviewText(preview, message);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(preview);
+        content.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        showSheet(content, true);
+    }
+
+    private void addTrashPreviewText(LinearLayout content, JSONObject message) {
+        String image = message.optString("image");
+        if (!image.isEmpty()) {
+            ImageView preview = new ImageView(this);
+            preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            preview.setImageURI(Uri.fromFile(new File(getFilesDir(), image)));
+            content.addView(preview, new LinearLayout.LayoutParams(-1, dp(155)));
+        }
+        TextView text = label(message.optString("body"), 15, ink, false);
+        text.setPadding(dp(7), dp(12), dp(7), dp(5));
+        content.addView(text);
+        content.addView(label(message.optString("time"), 11, muted, false));
+    }
+
+    private void confirmDiscard(java.util.Set<String> selection, Runnable cancel) {
+        glassDialog.dismiss();
+        LinearLayout content = sheet(selection.size() == 1 ? "Permanently delete this item?" : "Permanently delete selected items?");
+        content.addView(label(NativeMms.isDefault(this) ?
+            "Selected SMS and MMS will also be removed from Android’s message history." :
+            "Selected carrier messages will be removed when Pixel SMS becomes the default messaging app.",
+            14, muted, false));
+        actionTile(content, "Delete permanently", null, () -> applyTrash(selection, false));
+        actionTile(content, "Cancel", null, cancel);
+        showSheet(content);
+        glassDialog.setOnCancelListener(dialog -> cancel.run());
+    }
+
+    private void applyTrash(java.util.Set<String> selection, boolean restore) {
+        int changed = 0;
+        for (TrashEntry entry : trashEntries()) {
+            if (!selection.contains(entry.key())) continue;
+            if (!restore && entry.message() != null && selection.contains(new TrashEntry(entry.chat(), null).key())) continue;
+            changed++;
+            JSONObject chat = entry.chat();
+            JSONObject message = entry.message();
+            if (restore) {
+                if (message == null) putThreadFlag(chat, "deletedAt", 0);
+                else {
+                    if (deleted(chat)) {
+                        long stamp = chat.optLong("deletedAt");
+                        JSONArray messages = chat.optJSONArray("messages");
+                        for (int j = 0; j < messages.length(); j++) {
+                            JSONObject sibling = messages.optJSONObject(j);
+                            if (sibling != message && !deleted(sibling)) setMessageDeleted(chat, sibling, stamp);
+                        }
+                        putThreadFlag(chat, "deletedAt", 0);
+                    }
+                    setMessageDeleted(chat, message, 0);
+                    if (!deviceChat(chat) && !otp(message).isEmpty()) put(message, "keepOtp", true);
+                }
+            } else discardTrashEntry(chat, message);
+        }
+        save();
+        glassDialog.dismiss();
+        render();
+        if (changed == 0) toast("These items are no longer in Recently deleted");
+        else toast(changed == 1 ? (restore ? "Item restored" : "Item deleted") :
+            changed + (restore ? " items restored" : " items deleted"));
+        recentlyDeleted();
+    }
+
+    private void discardTrashEntry(JSONObject chat, JSONObject message) {
+        if (deviceChat(chat)) {
+            JSONObject flags = flagsFor(chat);
+            if (message == null) {
+                put(flags, "purgeThrough", Math.max(flags.optLong("purgeThrough"), chat.optLong("deletedAt")));
+                putThreadFlag(chat, "deletedAt", DISCARDED);
+            } else {
+                JSONObject pending = flags.optJSONObject("purgeMessages");
+                if (pending == null) {
+                    pending = new JSONObject();
+                    put(flags, "purgeMessages", pending);
+                }
+                put(pending, message.optString("smsId"), true);
+                setMessageDeleted(chat, message, DISCARDED);
+            }
+            return;
+        }
+        JSONArray messages = chat.optJSONArray("messages");
+        if (message != null) {
+            removeFile(message.optString("image"));
+            removeLocalItem(messages, message);
+            return;
+        }
+        removeFile(chat.optString("photo"));
+        for (int i = 0; i < messages.length(); i++) removeFile(messages.optJSONObject(i).optString("image"));
+        removeLocalItem(conversations, chat);
+    }
+
+    private static void removeLocalItem(JSONArray items, JSONObject entry) {
+        for (int i = 0; i < items.length(); i++) {
+            if (items.optJSONObject(i) == entry) {
+                items.remove(i);
+                return;
+            }
+        }
+    }
+
+    private View simButton(JSONObject chat) {
+        String permission = android.Manifest.permission.READ_PHONE_STATE;
+        if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+            return iconButton("sim", "Show carrier SIMs", () -> requestPermissions(new String[]{permission}, SIM_PERMISSION));
+        }
+        java.util.List<android.telephony.SubscriptionInfo> sims;
+        try {
+            android.telephony.SubscriptionManager manager = getSystemService(android.telephony.SubscriptionManager.class);
+            sims = manager == null ? null : manager.getActiveSubscriptionInfoList();
+        } catch (SecurityException | UnsupportedOperationException error) {
+            sims = null;
+        }
+        if (sims == null || sims.isEmpty()) {
+            View noSim = new View(this);
+            noSim.setLayoutParams(new LinearLayout.LayoutParams(0, 0));
+            return noSim;
+        }
+        java.util.List<android.telephony.SubscriptionInfo> active = sims;
+        int preferred = chat.optInt("subscription", android.telephony.SubscriptionManager.getDefaultSmsSubscriptionId());
+        int current = 0;
+        for (int i = 0; i < active.size(); i++) {
+            if (active.get(i).getSubscriptionId() == preferred) current = i;
+        }
+        int next = (current + 1) % active.size();
+        android.telephony.SubscriptionInfo info = active.get(current);
+        CharSequence carrier = info.getCarrierName();
+        if (carrier == null || carrier.length() == 0) carrier = info.getDisplayName();
+        LinearLayout badge = column();
+        badge.setGravity(Gravity.CENTER);
+        badge.setBackground(glass(14, false));
+        badge.setLayoutParams(new LinearLayout.LayoutParams(dp(76), dp(48)));
+        int tint = info.getIconTint();
+        if (tint == 0) tint = accent;
+        badge.addView(new Glyph(this, "sim", tint), new LinearLayout.LayoutParams(dp(22), dp(22)));
+        TextView label = label(carrier == null || carrier.length() == 0 ? "Carrier" : carrier.toString(), 10, ink, true);
+        label.setSingleLine();
+        label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        label.setGravity(Gravity.CENTER);
+        badge.addView(label, new LinearLayout.LayoutParams(-1, -2));
+        badge.setContentDescription(active.size() > 1 ? label.getText() + ", switch carrier" : label.getText());
+        if (active.size() > 1) click(badge, () -> {
+            JSONObject selected = conversations.optJSONObject(selectedChat);
+            if (selected == null) return;
+            putThreadFlag(selected, "subscription", active.get(next).getSubscriptionId());
+            save();
+            LinearLayout header = (LinearLayout) badge.getParent();
+            int position = header.indexOfChild(badge);
+            header.removeViewAt(position);
+            header.addView(simButton(selected), position);
+        });
+        return badge;
+    }
+
+    private void showSmsSetup() {
+        if (locked || isFinishing() || prefs.getBoolean("smsSetupSeen", false)) return;
+        prefs.edit().putBoolean("smsSetupSeen", true).apply();
+        if (NativeMms.isDefault(this) && NativeSms.allowed(this) && checkSelfPermission(READ_SMS) == PackageManager.PERMISSION_GRANTED &&
+            checkSelfPermission(READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) return;
+        LinearLayout content = sheet("Set up Pixel SMS");
+        content.addView(label("Set Pixel SMS as your default app for SMS and MMS. Allow contacts to display saved names and search phone numbers.",
+            14, muted, false));
+        actionTile(content, "Continue", null, () -> {
+            glassDialog.dismiss();
+            requestDefaultSms();
+        });
+        actionTile(content, "Later", null, () -> glassDialog.dismiss());
+        showSheet(content);
+    }
+
+    private void requestDefaultSms() {
+        if (NativeMms.isDefault(this)) { requestSmsSetupPermissions(); return; }
+        android.app.role.RoleManager roles = getSystemService(android.app.role.RoleManager.class);
+        if (roles == null || !roles.isRoleAvailable(android.app.role.RoleManager.ROLE_SMS)) {
+            requestSmsSetupPermissions();
+            return;
+        }
+        startActivityForResult(roles.createRequestRoleIntent(android.app.role.RoleManager.ROLE_SMS), DEFAULT_SMS_ROLE);
+    }
+
+    private void requestSmsSetupPermissions() {
+        var missing = new java.util.ArrayList<String>();
+        for (String permission : new String[]{READ_SMS, android.Manifest.permission.SEND_SMS, READ_CONTACTS}) {
+            if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) missing.add(permission);
+        }
+        if (!missing.isEmpty()) requestPermissions(missing.toArray(new String[0]), SMS_SETUP_PERMISSION);
+    }
+
+    private String notificationStatus() {
+        if (!prefs.getBoolean(SmsNotifications.ENABLED, false)) return "Off";
+        return SmsNotifications.canReceive(this) ? "On" : "Permission needed";
+    }
+
+    private void notificationSettings() {
+        LinearLayout content = sheet("SMS notifications");
+        boolean enabled = prefs.getBoolean(SmsNotifications.ENABLED, false);
+        if (!enabled || !SmsNotifications.canReceive(this)) {
+            actionTile(content, "Enable SMS alerts", "Allow incoming SMS and notifications", () -> {
+                glassDialog.dismiss();
+                enableSmsNotifications();
+            });
+        }
+        if (enabled) {
+            actionTile(content, "Turn off SMS alerts", null, () -> {
+                prefs.edit().putBoolean(SmsNotifications.ENABLED, false).apply();
+                getSystemService(android.app.NotificationManager.class).cancelAll();
+                glassDialog.dismiss();
+                render();
+            });
+        }
+        actionTile(content, "Android notification settings", null, () -> {
+            SmsNotifications.ensureChannel(this);
+            startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName()));
+        });
+        showSheet(content);
+    }
+
+    private void enableSmsNotifications() {
+        SmsNotifications.ensureChannel(this);
+        prefs.edit().putBoolean(SmsNotifications.ENABLED, true).apply();
+        var permissions = new java.util.ArrayList<String>();
+        if (checkSelfPermission(android.Manifest.permission.RECEIVE_SMS) != PackageManager.PERMISSION_GRANTED)
+            permissions.add(android.Manifest.permission.RECEIVE_SMS);
+        if (checkSelfPermission(READ_SMS) != PackageManager.PERMISSION_GRANTED) permissions.add(READ_SMS);
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            permissions.add(android.Manifest.permission.POST_NOTIFICATIONS);
+        if (!permissions.isEmpty()) {
+            requestPermissions(permissions.toArray(new String[0]), SMS_ALERT_PERMISSION);
+        } else if (!SmsNotifications.canReceive(this)) {
+            startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName()));
+        } else render();
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == SMS_ALERT_PERMISSION || request == SMS_SETUP_PERMISSION) {
+            connectDeviceSms();
+            render();
+            return;
+        }
+        if (request == CONTACTS_PERMISSION) {
+            Runnable update = contactsPermissionResult;
+            contactsPermissionResult = null;
+            if (update != null && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) update.run();
+            return;
+        }
+        if (results.length == 0 || results[0] != PackageManager.PERMISSION_GRANTED) return;
+        if (request == SIM_PERMISSION) render();
+        if (request == SMS_PERMISSION) connectDeviceSms();
+    }
+
+    private void mobileNumberOptions(JSONObject chat) {
+        LinearLayout content = sheet("Mobile number");
+        EditText number = glassInput("Enter mobile number");
+        number.setInputType(android.text.InputType.TYPE_CLASS_PHONE);
+        number.setText(chat.optString("number"));
+        content.addView(number, new LinearLayout.LayoutParams(-1, dp(50)));
+        actionTile(content, "Save number", null, () -> {
+            String value = number.getText().toString().trim();
+            if (!value.matches("[+0-9() .-]+") || value.replaceAll("[^0-9]", "").length() < 5) {
+                number.setError("Enter a mobile number");
+                return;
+            }
+            put(chat, "number", value);
+            save();
+            glassDialog.dismiss();
+            render();
+        });
+        actionTile(content, "Choose contact", null, () -> {
+            glassDialog.dismiss();
+            chooseContact();
+        });
+        if (!chat.optString("number").isEmpty()) {
+            actionTile(content, "Remove number", null, () -> {
+                chat.remove("number");
+                save();
+                glassDialog.dismiss();
+                render();
+            });
+        }
+        showSheet(content);
+    }
+
+    private void chooseContact() {
+        Intent intent = new Intent(Intent.ACTION_PICK, android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI);
+        try {
+            picking = true;
+            startActivityForResult(intent, PICK_CONTACT);
+        } catch (android.content.ActivityNotFoundException error) {
+            picking = false;
+            toast("Contacts picker is unavailable");
+        }
+    }
+
+    private void openPickedContact(Uri uri) {
+        String[] columns = {android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+            android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER};
+        try (android.database.Cursor contact = getContentResolver().query(uri, columns, null, null, null)) {
+            if (contact == null || !contact.moveToFirst()) return;
+            String number = contact.getString(1);
+            if (number == null || number.isEmpty()) return;
+            if (selectedChat >= 0) {
+                JSONObject chat = conversations.optJSONObject(selectedChat);
+                put(chat, "number", number);
+                save();
+                render();
+                return;
+            }
+            String normalized = android.telephony.PhoneNumberUtils.normalizeNumber(number);
+            for (int i = 0; i < conversations.length(); i++) {
+                JSONObject chat = conversations.optJSONObject(i);
+                if (!deleted(chat) && normalized.equals(android.telephony.PhoneNumberUtils.normalizeNumber(chat.optString("number")))) {
+                    if (contact.getString(0) != null && !contact.getString(0).isEmpty()) put(chat, "name", contact.getString(0));
+                    openChat(i);
+                    return;
+                }
+            }
+            String name = contact.getString(0);
+            addChat(name == null || name.isEmpty() ? number : name, "", "", "Preview", 0);
+            JSONObject chat = conversations.optJSONObject(conversations.length() - 1);
+            put(chat, "number", number);
+            put(chat, "activity", System.currentTimeMillis());
+            openChat(conversations.length() - 1);
+        } catch (SecurityException error) { toast("Could not read the selected contact"); }
+    }
+
+    private void wallpapers() {
+        JSONObject chat = conversations.optJSONObject(selectedChat);
+        LinearLayout content = sheet("Conversation wallpaper");
+        cards(content, WALLPAPERS, 0, chat.optInt("wallpaper", -1), style -> {
+            setChatWallpaper(chat, style, "");
+            glassDialog.dismiss();
+            render();
+        });
+        actionTile(content, "Follow app theme", "Use the active theme’s wallpaper", () -> {
+            setChatWallpaper(chat, -1, "");
+            glassDialog.dismiss();
+            render();
+        });
+        actionTile(content, "Choose a photo", "Set a wallpaper for this conversation", () -> {
+            glassDialog.dismiss();
+            pick(PICK_WALLPAPER, "image/*");
+        });
+        showSheet(content);
+    }
+
+    private void setChatWallpaper(JSONObject chat, int wallpaper, String photo) {
+        String previous = chat.optString("photo");
+        putThreadFlag(chat, "wallpaper", wallpaper);
+        putThreadFlag(chat, "photo", photo);
+        save();
+        if (!previous.equals(photo)) removeFile(previous);
+    }
+
+    private void themes() {
+        heading("Themes", null);
+        LinearLayout content = scrollBody();
+        actionTile(content, "Material You", prefs.getBoolean("dynamic", false)
+            ? "Using your system wallpaper colors" : "Match your system wallpaper", () -> toggle("dynamic", false));
+        section(content, "Featured themes");
+        cards(content, WALLPAPERS, 0, scene, this::applyTheme);
+        section(content, "Festival themes");
+        boolean automatic = prefs.getBoolean("autoFestival", true);
+        actionTile(content, "Automatic festivals", automatic ? "On · follows the local date" : "Off · manual themes", () -> {
+            prefs.edit().putBoolean("autoFestival", !automatic).remove("festivalOverrideDay").apply();
+            updateLauncherIcon();
+            render();
+        });
+        cards(content, new String[]{"Diwali", "Christmas", "Halloween"},
+            new int[]{FestivalCalendar.DIWALI, FestivalCalendar.CHRISTMAS, FestivalCalendar.HALLOWEEN},
+            scene, this::applyTheme);
+        section(content, "Sankranthi days");
+        cards(content, new String[]{"Bhogi", "Sankranthi", "Kanuma"},
+            new int[]{FestivalCalendar.BHOGI, FestivalCalendar.SANKRANTHI, FestivalCalendar.KANUMA},
+            scene, this::applyTheme);
+        if (festival >= 0) actionTile(content, "End festival theme", "Return to your featured theme", () ->
+            applyTheme(prefs.getInt("featuredScene", 1)));
+        section(content, "Color palettes");
+        for (int start = 0; start < COLORS.length; start += 5) {
+            LinearLayout swatches = row();
+            for (int index = start; index < start + 5; index++) {
+                int value = index;
+                LinearLayout choice = column();
+                choice.setGravity(Gravity.CENTER);
+                TextView swatch = label(!prefs.getBoolean("dynamic", false) &&
+                    prefs.getInt("palette", 0) == index && !prefs.contains("accent") ? "✓" : "", 19, Color.WHITE, true);
+                swatch.setGravity(Gravity.CENTER);
+                int tint = color(COLORS[index]);
+                swatch.setBackground(gradient(tint, mix(tint, color("#21113A"), .45f), 40));
+                choice.addView(swatch, new LinearLayout.LayoutParams(dp(38), dp(38)));
+                TextView name = label(PALETTES[index], 11, muted, false);
+                name.setGravity(Gravity.CENTER);
+                choice.addView(name);
+                swatches.addView(choice, new LinearLayout.LayoutParams(0, dp(68), 1));
+                click(choice, () -> {
+                    prefs.edit().putInt("palette", value).remove("accent").putBoolean("dynamic", false).apply();
+                    render();
+                });
+            }
+            content.addView(swatches);
+        }
+        actionTile(content, "Custom accent", "Choose a hex color", this::customColor);
+        actionTile(content, "Community theme", "Import a GitHub theme JSON file", () -> pick(PICK_THEME, "application/json"));
+    }
+
+    private void applyTheme(int style) {
+        SharedPreferences.Editor editor = prefs.edit().putInt("scene", style)
+            .putString("festivalOverrideDay", java.time.LocalDate.now().toString());
+        if (style < 3) {
+            editor.putInt("featuredScene", style).putString("accent", THEME_ACCENTS[style])
+                .putBoolean("dynamic", false);
+        }
+        editor.apply();
+        updateLauncherIcon();
+        render();
+    }
+
+    private void cards(LinearLayout content, String[] names, int offset, int selected,
+                       java.util.function.IntConsumer action) {
+        int[] styles = new int[names.length];
+        for (int i = 0; i < styles.length; i++) styles[i] = offset + i;
+        cards(content, names, styles, selected, action);
+    }
+
+    private void cards(LinearLayout content, String[] names, int[] styles, int selected,
+                       java.util.function.IntConsumer action) {
+        LinearLayout cards = row();
+        for (int i = 0; i < names.length; i++) {
+            int style = styles[i];
+            FrameLayout card = new FrameLayout(this);
+            card.setBackground(shape(panel, 19));
+            card.setClipToOutline(true);
+            card.addView(new Landscape(this, style, !dark, motion()), new FrameLayout.LayoutParams(-1, -1));
+            TextView name = label(names[i] + (style == selected ? " ✓" : ""), 11,
+                dark ? Color.WHITE : color(LIGHT_INKS[style]), true);
+            name.setGravity(Gravity.CENTER);
+            name.setBackgroundColor(dark ? color("#DF170E29") : alpha(color(LIGHT_PAPERS[style]), 245));
+            card.addView(name, new FrameLayout.LayoutParams(-1, dp(31), Gravity.BOTTOM));
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, dp(126), 1);
+            if (i > 0) size.leftMargin = dp(7);
+            cards.addView(card, size);
+            card.setSelected(style == selected);
+            click(card, () -> action.accept(style));
+        }
+        content.addView(cards);
+    }
+
+    private void settings() {
+        heading("Settings", null);
+        LinearLayout content = scrollBody();
+        String[] modes = {"System", "Light", "Dark", "AMOLED"};
+        actionTile(content, "Appearance", modes[prefs.getInt("mode", 2)], () -> appearance(modes));
+        String[] fonts = {"System", "Serif", "Mono", "Custom"};
+        actionTile(content, "Fonts", prefs.getString("font", "System"), () -> menu("Fonts", fonts, -1, which -> {
+            if (which == 3) pick(PICK_FONT, "*/*");
+            else { prefs.edit().putString("font", fonts[which]).apply(); render(); }
+        }));
+        actionTile(content, "App icon", ICON_NAMES[activeIcon()], this::iconPicker);
+        actionTile(content, "Full background", prefs.getBoolean("fullBackground", true) ? "On · full wallpaper" : "Off · bottom fade",
+            () -> toggle("fullBackground", true));
+        actionTile(content, "Liquid glass dock", enabled("liquidGlassDock", false),
+            () -> toggle("liquidGlassDock", false));
+        actionTile(content, "Animations", enabled("animation", true), () -> toggle("animation", true));
+        actionTile(content, "Haptic feedback", enabled("haptics", true), () -> toggle("haptics", true));
+        actionTile(content, "Screen privacy", enabled("secure", false), () -> toggle("secure", false));
+        actionTile(content, "App lock", prefs.getBoolean("lock", false) ? "Device screen lock enabled" : "Use your device screen lock",
+            () -> {
+                if (prefs.getBoolean("lock", false)) toggle("lock", false);
+                else if (getSystemService(KeyguardManager.class).isDeviceSecure()) {
+                    prefs.edit().putBoolean("lock", true).apply();
+                    locked = true;
+                    render();
+                } else toast("Set up a device screen lock first");
+            });
+        actionTile(content, "Default messaging app", NativeMms.isDefault(this) ? "Pixel SMS" : "Set Pixel SMS as default",
+            this::requestDefaultSms);
+        actionTile(content, "SMS and contacts access", NativeSms.allowed(this) ? "Send SMS in Pixel SMS" : "Enable direct SMS",
+            () -> {
+                if (NativeSms.allowed(this) && checkSelfPermission(READ_SMS) == PackageManager.PERMISSION_GRANTED &&
+                    checkSelfPermission(READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+                    startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", getPackageName(), null)));
+                } else requestSmsSetupPermissions();
+            });
+        actionTile(content, "SMS notifications", notificationStatus(), this::notificationSettings);
+        actionTile(content, "Recently deleted", "Restore within 30 days", this::recentlyDeleted);
+        actionTile(content, "OTP auto-delete", enabled("otpCleanup", false), () -> {
+            prefs.edit().putBoolean("otpCleanup", !prefs.getBoolean("otpCleanup", false)).apply();
+            cleanUp(false);
+            render();
+        });
+        actionTile(content, "About Pixel SMS", "Pixel SMS for Android", this::about);
+    }
+
+    private void appearance(String[] modes) {
+        LinearLayout content = sheet("Appearance");
+        String[] details = {"Follow Android", "Soft daylight with a bright mountain", "Deep tones with a moonlit mountain",
+            "True-black surfaces with a dimmer mountain"};
+        int current = prefs.getInt("mode", 2);
+        for (int i = 0; i < modes.length; i++) {
+            int mode = i;
+            actionTile(content, modes[i], details[i] + (i == current ? "  ✓" : ""), () -> {
+                prefs.edit().putInt("mode", mode).apply();
+                glassDialog.dismiss();
+                render();
+            });
+        }
+        showSheet(content);
+    }
+
+    private void about() {
+        LinearLayout content = sheet("About Pixel SMS");
+        TextView message = label("Pixel SMS supports carrier SMS and photo MMS. Set it as the default messaging app to receive MMS directly.",
+            15, ink, false);
+        message.setPadding(dp(5), 0, dp(5), dp(14));
+        content.addView(message);
+        showSheet(content);
+    }
+
+    private int activeIcon() {
+        return FestivalReceiver.icon(prefs, FestivalReceiver.scene(prefs, java.time.LocalDate.now()));
+    }
+
+    private void iconPicker() {
+        LinearLayout content = sheet("Icons");
+        int override = prefs.getInt("iconOverride", -1);
+        actionTile(content, "Follow theme", override == -1 ? "Selected" : "Match the active theme", () -> setIcon(-1));
+        for (int i = 0; i < ICON_NAMES.length; i++) {
+            if (i == 9) section(content, "Festival collection");
+            int icon = i;
+            actionTile(content, ICON_NAMES[i], override == i ? "Selected" : null, () -> setIcon(icon));
+        }
+        showSheet(content);
+    }
+
+    private void setIcon(int icon) {
+        prefs.edit().putInt("iconOverride", icon).apply();
+        updateLauncherIcon();
+        glassDialog.dismiss();
+        render();
+    }
+
+    private void updateLauncherIcon() {
+        FestivalReceiver.refresh(this, prefs);
+    }
+
+    private void lockedPage() {
+        page.setGravity(Gravity.CENTER);
+        TextView title = label("Pixel SMS is locked", 24, ink, true);
+        page.addView(title);
+        TextView open = pill("Unlock", true);
+        LinearLayout.LayoutParams sizing = new LinearLayout.LayoutParams(dp(148), dp(48));
+        sizing.topMargin = dp(14);
+        page.addView(open, sizing);
+        click(open, () -> {
+            Intent verify = getSystemService(KeyguardManager.class)
+                .createConfirmDeviceCredentialIntent("Unlock Pixel SMS", "Confirm your device screen lock");
+            if (verify == null) { toast("Device screen lock is unavailable"); return; }
+            authenticating = true;
+            startActivityForResult(verify, UNLOCK);
+        });
+    }
+
+    private void customColor() {
+        LinearLayout content = sheet("Custom accent");
+        EditText hex = glassInput("#B95BF2");
+        content.addView(hex, new LinearLayout.LayoutParams(-1, dp(50)));
+        actionTile(content, "Apply color", "Use a six-digit hex color", () -> {
+            String value = hex.getText().toString().trim();
+            if (!validColor(value)) { hex.setError("Use a six-digit hex color"); return; }
+            prefs.edit().putString("accent", value).putBoolean("dynamic", false).apply();
+            glassDialog.dismiss();
+            render();
+        });
+        showSheet(content);
+    }
+
+    private static boolean validColor(String value) { return value.matches("#[0-9a-fA-F]{6}"); }
+
+    private void pick(int request, String mime) {
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime);
+        try {
+            picking = true;
+            startActivityForResult(picker, request);
+        } catch (android.content.ActivityNotFoundException error) {
+            picking = false;
+            toast("File picker is unavailable");
+        }
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == DEFAULT_SMS_ROLE) {
+            if (result == RESULT_OK) connectDeviceSms();
+            requestSmsSetupPermissions();
+            return;
+        }
+        if (request == UNLOCK) {
+            authenticating = false;
+            if (result == RESULT_OK) {
+                locked = false;
+                if (!openNotifiedConversation()) render();
+                openExternalComposer();
+            }
+            return;
+        }
+        picking = false;
+        if (result != RESULT_OK || data == null || data.getData() == null || locked) return;
+        if (request == PICK_CONTACT) { openPickedContact(data.getData()); return; }
+        try (InputStream input = getContentResolver().openInputStream(data.getData())) {
+            int limit = request == PICK_THEME ? 16_384 : 12_000_000;
+            byte[] bytes = readFile(input, limit);
+            if (bytes.length == 0 || bytes.length > limit) throw new IllegalArgumentException("Invalid file size");
+            if (request == PICK_THEME) {
+                JSONObject theme = new JSONObject(new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
+                String value = theme.getString("accent");
+                if (!validColor(value)) throw new IllegalArgumentException("Invalid accent");
+                prefs.edit().putString("accent", value).putBoolean("dynamic", false).apply();
+            } else if (request == PICK_FONT) {
+                File staged = new File(getFilesDir(), "font-import");
+                Files.write(staged.toPath(), bytes);
+                try {
+                    Typeface.createFromFile(staged);
+                    Files.move(staged.toPath(), new File(getFilesDir(), "font").toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    prefs.edit().putString("font", "Custom").apply();
+                } finally { staged.delete(); }
+            } else if ((request == PICK_WALLPAPER || request == PICK_IMAGE) && selectedChat >= 0) {
+                android.graphics.BitmapFactory.Options options = new android.graphics.BitmapFactory.Options();
+                options.inJustDecodeBounds = true;
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+                if (options.outWidth < 1 || options.outHeight < 1 ||
+                    (long) options.outWidth * options.outHeight > 25_000_000) {
+                    throw new IllegalArgumentException("Invalid photo");
+                }
+                String name = (request == PICK_IMAGE ? "photo-" : "wallpaper-") + java.util.UUID.randomUUID();
+                Files.write(new File(getFilesDir(), name).toPath(), bytes);
+                if (request == PICK_IMAGE) attachment = name;
+                else {
+                    JSONObject chat = conversations.optJSONObject(selectedChat);
+                    setChatWallpaper(chat, -1, name);
+                }
+            }
+            render();
+        } catch (Exception error) { toast("Could not import this file"); }
+    }
+
+    private static byte[] readFile(InputStream input, int limit) throws java.io.IOException {
+        try (java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream()) {
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                if (output.size() + count > limit) throw new java.io.IOException("File exceeds size limit");
+                output.write(buffer, 0, count);
+            }
+            return output.toByteArray();
+        }
+    }
+
+    private void choose(String title, String[] options, int selected, java.util.function.IntConsumer change) {
+        menu(title, options, selected, change);
+    }
+
+    private void menu(String title, String[] options, int selected, java.util.function.IntConsumer change) {
+        LinearLayout content = sheet(title);
+        for (int index = 0; index < options.length; index++) {
+            int value = index;
+            actionTile(content, options[index], index == selected ? "Selected" : null, () -> {
+                glassDialog.dismiss();
+                change.accept(value);
+            });
+        }
+        showSheet(content);
+    }
+
+    private LinearLayout sheet(String title) {
+        LinearLayout content = column();
+        content.setPadding(dp(14), dp(8), dp(14), dp(10));
+        content.setFocusableInTouchMode(true);
+        LinearLayout heading = row();
+        TextView text = label(title, 22, ink, true);
+        text.setPadding(dp(7), 0, 0, 0);
+        heading.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
+        heading.addView(iconButton("close", "Close options", () -> glassDialog.dismiss()));
+        content.addView(heading, new LinearLayout.LayoutParams(-1, dp(55)));
+        return content;
+    }
+
+    private void showSheet(LinearLayout content) {
+        showSheet(content, false);
+    }
+
+    private void showSheet(LinearLayout content, boolean fixedHeader) {
+        glassDialog = new Dialog(this);
+        View surface;
+        if (fixedHeader) surface = content;
+        else {
+            ScrollView sheetScroll = new ScrollView(this) {
+            @Override protected void onMeasure(int width, int height) {
+                int limit = (int) (getWindowManager().getCurrentWindowMetrics().getBounds().height() * .82f);
+                if (View.MeasureSpec.getMode(height) != View.MeasureSpec.UNSPECIFIED) {
+                    limit = Math.min(limit, View.MeasureSpec.getSize(height));
+                }
+                    super.onMeasure(width, View.MeasureSpec.makeMeasureSpec(limit, View.MeasureSpec.AT_MOST));
+                }
+            };
+            sheetScroll.setVerticalScrollBarEnabled(false);
+            sheetScroll.addView(content);
+            surface = sheetScroll;
+        }
+        surface.setBackground(glass(32, false));
+        surface.setClipToOutline(true);
+        glassDialog.setContentView(surface);
+        glassDialog.setCanceledOnTouchOutside(true);
+        android.view.Window window = glassDialog.getWindow();
+        if (prefs.getBoolean("secure", false) || prefs.getBoolean("lock", false)) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
+        window.setBackgroundDrawableResource(android.R.color.transparent);
+        window.setDimAmount(.40f);
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE |
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        glassDialog.show();
+        android.graphics.Rect bounds = getWindowManager().getCurrentWindowMetrics().getBounds();
+        window.setLayout(Math.min(Math.max(dp(120), bounds.width() - dp(24)), dp(wideWindow() ? 560 : 470)),
+            fixedHeader ? (int) (bounds.height() * .82f) : -2);
+        window.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        WindowManager.LayoutParams params = window.getAttributes();
+        params.y = dp(12);
+        window.setAttributes(params);
+        if (motion()) {
+            surface.setTranslationY(dp(42));
+            surface.setAlpha(.35f);
+            surface.animate().translationY(0).alpha(1).setDuration(250)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        }
+        content.requestFocus();
+    }
+
+    private void heading(String title, String subtitle) {
+        LinearLayout wrap = column();
+        wrap.setPadding(dp(22), dp(11), dp(22), dp(12));
+        wrap.addView(label(title, 28, ink, true));
+        if (subtitle != null) wrap.addView(label(subtitle, 13, muted, false));
+        page.addView(wrap);
+    }
+
+    private LinearLayout scrollBody() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout body = column();
+        body.setPadding(dp(18), dp(3), dp(18), dp(92));
+        scroll.addView(body);
+        return body;
+    }
+
+    private void section(LinearLayout content, String title) {
+        TextView text = label(title, 18, ink, true);
+        text.setPadding(0, dp(15), 0, dp(9));
+        content.addView(text);
+    }
+
+    private void actionTile(LinearLayout content, String title, String detail, Runnable action) {
+        View last = content.getChildCount() == 0 ? null : content.getChildAt(content.getChildCount() - 1);
+        LinearLayout tiles;
+        if (last instanceof LinearLayout previous && last.getTag() == ACTION_GRID_ROW
+                && previous.getChildCount() == 1) {
+            tiles = previous;
+        } else {
+            tiles = row();
+            tiles.setGravity(Gravity.TOP);
+            tiles.setWeightSum(2);
+            tiles.setTag(ACTION_GRID_ROW);
+            tiles.setPadding(0, dp(5), 0, dp(4));
+            content.addView(tiles, new LinearLayout.LayoutParams(-1, -2));
+        }
+        LinearLayout tile = column();
+        tile.setGravity(Gravity.CENTER_HORIZONTAL);
+        tile.setPadding(dp(7), dp(10), dp(7), dp(9));
+        tile.setMinimumHeight(dp(86));
+        boolean selected = "Selected".equals(detail) || detail != null && detail.endsWith("✓");
+        tile.setSelected(selected);
+        tile.setBackground(glass(21, selected));
+        LinearLayout.LayoutParams position = new LinearLayout.LayoutParams(0, -2, 1);
+        position.leftMargin = dp(3);
+        position.rightMargin = dp(3);
+        tiles.addView(tile, position);
+
+        String icon = actionIcon(title);
+        View art;
+        int iconIndex = java.util.Arrays.asList(ICON_NAMES).indexOf(title);
+        if (iconIndex >= 0) {
+            art = artworkIcon(ICONS[iconIndex]);
+        } else art = decoratedGlyph(icon, selected ? color("#231127") : ink);
+        art.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        int artSize = dp(iconIndex < 0 ? 29 : 54);
+        tile.addView(art, new LinearLayout.LayoutParams(artSize, artSize));
+        TextView name = label(title, 14, selected ? color("#231127") : ink, true);
+        name.setGravity(Gravity.CENTER);
+        name.setPadding(0, dp(4), 0, 0);
+        tile.addView(name, new LinearLayout.LayoutParams(-1, -2));
+        if (detail != null) {
+            TextView state = label(detail, 11, selected ? color("#453044") : muted, false);
+            state.setGravity(Gravity.CENTER);
+            tile.addView(state, new LinearLayout.LayoutParams(-1, -2));
+        }
+        click(tile, action);
+    }
+
+    private static String actionIcon(String title) {
+        return switch (title) {
+            case "Search messages" -> "search";
+            case "New conversation", "Open conversation" -> "compose";
+            case "Themes", "End festival theme" -> "grid";
+            case "Settings", "System" -> "settings";
+            case "Liquid glass dock" -> "grid";
+            case "Appearance", "Light", "Material You" -> "sun";
+            case "Dark", "AMOLED" -> "moon";
+            case "Fonts", "Serif", "Mono", "Custom" -> "font";
+            case "App icon", "Conversation wallpaper", "Choose a photo", "Follow app theme", "Full background" -> "image";
+            case "Animations" -> "sparkle";
+            case "Haptic feedback" -> "vibrate";
+            case "Screen privacy", "App lock" -> "lock";
+            case "About Pixel SMS" -> "info";
+            case "Filter conversations", "Category", "Personal", "OTP", "Updates" -> "filter";
+            case "Unread", "Mark as unread", "SMS", "MMS", "Internet" -> "chat";
+            case "Copy text", "Copy OTP" -> "copy";
+            case "Recently deleted", "Delete message", "Move to recently deleted", "Delete permanently", "Delete selected" -> "trash";
+            case "Pin", "Unpin", "Pin conversation", "Unpin conversation" -> "pin";
+            case "Add to favorites", "Remove from favorites" -> "favorite";
+            case "Restore", "Restore selected" -> "restore";
+            case "Clear selection" -> "close";
+            case "Back to recently deleted" -> "back";
+            case "Choose contact" -> "people";
+            case "Mark as read" -> "chat";
+            case "Custom accent", "Apply color" -> "sun";
+            default -> "grid";
+        };
+    }
+
+    private TextView pill(String text, boolean active) {
+        TextView view = label(text, 13, ink, active);
+        view.setGravity(Gravity.CENTER);
+        styleChip(view, active);
+        return view;
+    }
+
+    private void styleChip(TextView view, boolean active) {
+        view.setTextColor(active ? color("#231127") : ink);
+        view.setBackground(glass(27, active));
+        view.setSelected(active);
+    }
+
+    private View iconButton(String icon, String description, Runnable action) {
+        return festivalButton(icon, description, false, action);
+    }
+
+    private View festivalButton(String icon, String description, boolean active, Runnable action) {
+        FrameLayout button = new FrameLayout(this);
+        button.setLayoutParams(new LinearLayout.LayoutParams(dp(46), dp(46)));
+        button.setBackground(glass(active ? 24 : 23, active));
+        button.setContentDescription(description);
+        int size = active ? dp(33) : dp(30);
+        button.addView(decoratedGlyph(icon, active ? color("#231127") : ink),
+            new FrameLayout.LayoutParams(size, size, Gravity.CENTER));
+        click(button, action);
+        return button;
+    }
+
+    private View decoratedGlyph(String icon, int tint) {
+        if (scene == FestivalCalendar.CHRISTMAS && icon.equals("chat")) return new Glyph(this, icon, tint);
+        if (scene == FestivalCalendar.CHRISTMAS && icon.equals("people")) return new FestivalGlyph(this, 1, "snowman");
+        if (icon.equals("search") && (scene == FestivalCalendar.CHRISTMAS || scene == FestivalCalendar.DIWALI)) {
+            ImageView glass = new ImageView(this);
+            glass.setImageResource(scene == FestivalCalendar.CHRISTMAS ? R.drawable.christmas_search_glass :
+                R.drawable.diwali_search_glass);
+            return glass;
+        }
+        if (scene == FestivalCalendar.DIWALI && icon.equals("people")) return artworkIcon(R.drawable.people_diwali);
+        if (festival < 0 || icon.equals("back") || icon.equals("close")) return new Glyph(this, icon, tint);
+        if (scene == FestivalCalendar.HALLOWEEN && icon.equals("people")) return new FestivalGlyph(this, festival, icon);
+        FrameLayout wrap = new FrameLayout(this);
+        Glyph glyph = new Glyph(this, icon, tint);
+        FrameLayout.LayoutParams glyphSize = new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.LEFT | Gravity.BOTTOM);
+        wrap.addView(glyph, glyphSize);
+        FestivalGlyph decoration = new FestivalGlyph(this, festival, icon);
+        wrap.addView(decoration, new FrameLayout.LayoutParams(dp(15), dp(15), Gravity.TOP | Gravity.RIGHT));
+        return wrap;
+    }
+
+    private ImageView artworkIcon(int resource) {
+        float zoom;
+        if (resource == R.drawable.people_diwali) zoom = 1.40f;
+        else if (resource == R.drawable.art_christmas || resource == R.drawable.art_diwali) zoom = 1.25f;
+        else if (resource == R.drawable.art_sakura || resource == R.drawable.art_sankranthi ||
+            resource == R.drawable.art_kanuma) zoom = 1.13f;
+        else zoom = 1f;
+        ImageView icon = new ImageView(this) {
+            @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+                super.onSizeChanged(w, h, oldW, oldH);
+                android.graphics.drawable.Drawable image = getDrawable();
+                if (image == null || w <= 0 || h <= 0) return;
+                float width = image.getIntrinsicWidth(), height = image.getIntrinsicHeight();
+                if (width <= 0 || height <= 0) return;
+                float scale = Math.max(w / width, h / height) * zoom;
+                android.graphics.Matrix matrix = new android.graphics.Matrix();
+                matrix.setScale(scale, scale);
+                matrix.postTranslate((w - width * scale) / 2, (h - height * scale) / 2);
+                setImageMatrix(matrix);
+            }
+        };
+        icon.setScaleType(ImageView.ScaleType.MATRIX);
+        icon.setBackground(shape(panel, 9));
+        icon.setClipToOutline(true);
+        icon.setImageResource(resource);
+        return icon;
+    }
+
+    private boolean motion() {
+        return prefs.getBoolean("animation", true) && ValueAnimator.areAnimatorsEnabled();
+    }
+
+    private TextView label(String value, float size, int color, boolean bold) {
+        TextView label = containsEmojiSequence(value) ? new androidx.emoji2.widget.EmojiTextView(this) : new TextView(this);
+        label.setText(value);
+        label.setTextSize(size);
+        label.setTextColor(color);
+        label.setTypeface(face, bold ? Typeface.BOLD : Typeface.NORMAL);
+        return label;
+    }
+
+    private static boolean containsEmojiSequence(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char character = value.charAt(i);
+            if (Character.isSurrogate(character) || character == '\ufe0f' || character == '\u20e3') return true;
+        }
+        return false;
+    }
+
+    private EditText input(String hint) {
+        EditText field = new androidx.emoji2.widget.EmojiEditText(this);
+        field.setSingleLine();
+        field.setHint(hint);
+        field.setTextColor(ink);
+        field.setHintTextColor(muted);
+        field.setTypeface(face);
+        field.setBackgroundTintList(android.content.res.ColorStateList.valueOf(accent));
+        return field;
+    }
+
+    private EditText glassInput(String hint) {
+        EditText field = input(hint);
+        field.setBackgroundTintList(null);
+        field.setBackground(glass(25, false));
+        field.setPadding(dp(13), 0, dp(13), 0);
+        field.setTextSize(15);
+        return field;
+    }
+
+    private void watch(EditText input, java.util.function.Consumer<String> changed) {
+        input.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                changed.accept(text.toString());
+            }
+            @Override public void afterTextChanged(Editable text) {}
+        });
+    }
+
+    private LinearLayout column() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        return layout;
+    }
+
+    private LinearLayout row() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setGravity(Gravity.CENTER_VERTICAL);
+        return layout;
+    }
+
+    private void click(View view, Runnable action) {
+        view.setFocusable(true);
+        view.setForeground(new android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(alpha(accent, 74)), null, shape(Color.WHITE, 23)));
+        view.setOnClickListener(clicked -> {
+            if (prefs.getBoolean("haptics", true)) clicked.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            action.run();
+        });
+    }
+
+    private void toggle(String key, boolean fallback) {
+        prefs.edit().putBoolean(key, !prefs.getBoolean(key, fallback)).apply();
+        render();
+    }
+
+    private String enabled(String key, boolean fallback) { return prefs.getBoolean(key, fallback) ? "On" : "Off"; }
+
+    private void toast(String text) { Toast.makeText(this, text, Toast.LENGTH_SHORT).show(); }
+
+    @android.annotation.SuppressLint("GestureBackNavigation")
+    @Override public void onBackPressed() { back(); }
+
+    private void back() {
+        if (!locked && !selectedThreads.isEmpty()) {
+            selectedThreads.clear();
+            render();
+        } else if (!locked && (selectedChat >= 0 || tab != 0)) {
+            hideKeyboard();
+            if (selectedChat >= 0) {
+                selectedChat = -1;
+                draftText = "";
+                if (!attachment.isEmpty()) new File(getFilesDir(), attachment).delete();
+                attachment = "";
+                render();
+            } else navigate(0);
+        } else if (!locked && searching) closeSearch();
+        else finish();
+    }
+
+    private boolean wideWindow() {
+        return getResources().getConfiguration().screenWidthDp >= 600;
+    }
+
+    private int contentWidth(int maximumDp, int gutterDp) {
+        if (!wideWindow()) return ViewGroup.LayoutParams.MATCH_PARENT;
+        return dp(Math.min(maximumDp, getResources().getConfiguration().screenWidthDp - gutterDp));
+    }
+
+    private int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+    static int color(String value) { return Color.parseColor(value); }
+
+    private static int mix(int a, int b, float f) {
+        return Color.rgb(Math.round(Color.red(a) * (1 - f) + Color.red(b) * f),
+            Math.round(Color.green(a) * (1 - f) + Color.green(b) * f),
+            Math.round(Color.blue(a) * (1 - f) + Color.blue(b) * f));
+    }
+
+    private static int alpha(int tint, int opacity) {
+        return (tint & 0xffffff) | (opacity << 24);
+    }
+
+    private boolean glassDockEnabled() {
+        return prefs.getBoolean("liquidGlassDock", false);
+    }
+
+    private GradientDrawable translucentDock() {
+        int top = mix(panel, Color.WHITE, dark ? .16f : .78f);
+        int bottom = mix(background, accent, dark ? .12f : .16f);
+        GradientDrawable surface = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            new int[]{alpha(top, dark ? 157 : 176), alpha(bottom, dark ? 127 : 149)});
+        surface.setCornerRadius(dp(36));
+        surface.setStroke(Math.max(1, dp(1)), alpha(dark ? bright : Color.WHITE, dark ? 104 : 230));
+        return surface;
+    }
+
+    private GradientDrawable glass(int radius, boolean highlighted) {
+        int top = highlighted ? mix(bright, Color.WHITE, .42f) : mix(panel, Color.WHITE, dark ? .17f : .70f);
+        int bottom = highlighted ? bright : mix(panel, background, .36f);
+        GradientDrawable glass = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            new int[]{alpha(top, highlighted ? 255 : 243), alpha(bottom, highlighted ? 255 : dark ? 236 : 247)});
+        glass.setCornerRadius(dp(radius));
+        glass.setStroke(dp(1), alpha(highlighted ? Color.WHITE : mix(panel, accent, .48f), highlighted ? 190 : 110));
+        return glass;
+    }
+
+    private GradientDrawable shape(int tint, int radius) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setCornerRadius(dp(radius));
+        shape.setColor(tint);
+        return shape;
+    }
+
+    private GradientDrawable gradient(int top, int bottom, int radius) {
+        GradientDrawable shape = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{top, bottom});
+        shape.setCornerRadius(dp(radius));
+        return shape;
+    }
+}

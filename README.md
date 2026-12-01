@@ -1,0 +1,74 @@
+# Pixel SMS
+
+Pixel SMS is an Android texting app for carrier SMS and photo MMS. Make your inbox your own with animated themes, a floating glass dock, and a different wallpaper for any conversation.
+
+[Download Pixel SMS](https://github.com/orisakume/pixel-sms/releases) · [Browse the theme gallery](docs/THEMES.md)
+
+![Pixel SMS inbox in dark and light mode, a conversation, and the theme picker](docs/Pixel-SMS-Interface-Overview.png)
+
+## What you can do
+
+- Send carrier texts and photo messages using your phone's SIM.
+- Search by name or number, filter your inbox, and pin or favorite conversations.
+- Preview and restore recently deleted messages and conversations.
+- Copy verification codes from notifications and optionally clear old OTPs automatically.
+- Choose Light, Dark, AMOLED, or System appearance, plus app icons and seasonal themes.
+- Use the app on phones and tablets running Android 11 or later.
+
+## Themes
+
+Browse Purple Night, Mountain, Cherry Blossom, Diwali, Christmas, Sankranthi, Bhogi, Kanuma, and Halloween. Each has its own screenshot and animation clip in the [theme gallery](docs/THEMES.md). More [interface screenshots](docs/Interface/) show search, settings, and tablet layouts. The gallery uses fictional conversations and phone numbers.
+
+## Build
+
+Use JDK 17 or newer and Android SDK 37. Set `JAVA_HOME` and `ANDROID_HOME`, then run:
+
+```powershell
+.\gradlew.bat assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+The launcher entry is **Pixel SMS**. The universal APK supports Android 11 and later and adapts to compact phones, landscape windows, and tablets. Material You system colors require Android 12 or later.
+
+## Appearance and themes
+
+Choose Light, Dark, AMOLED, or System in **Settings → Appearance**. A featured theme sets the app’s mountain scenery and default conversation wallpaper. Individual conversations can follow the app theme, use a featured wallpaper, or use an imported photo.
+
+Enable **Themes → Automatic festivals** to use the phone’s local date for Christmas, Halloween, and the bundled Andhra Pradesh dates for Diwali, Bhogi, Sankranthi, and Kanuma. Manual theme selection takes precedence for the day. **End festival theme** returns to the featured theme. Under **Settings → App icon**, choose an icon independently or select **Follow theme**.
+
+Christmas is December 25 and Halloween is October 31. The bundled Andhra Pradesh calendar covers 2026 and 2027 for Diwali and the three Sankranthi days. Android may defer background launcher updates until the phone wakes, and the app checks immediately when opened.
+
+- [Andhra Pradesh general holiday order for 2026](https://static2.india.gov.in/npiprod/uploads/andhra_pradesh_Holiday_2026_1_5936468adb.pdf)
+- [Andhra Pradesh High Court holiday notification for 2027](https://aphc.gov.in/docs/notification_1795678100_0.pdf)
+
+## Share a community accent on GitHub
+
+Save the following as a JSON file and share it in a repository. Download the file and open **Themes → Community theme** to import it.
+
+```json
+{
+  "accent": "#B95BF2"
+}
+```
+
+## Conversation tools
+
+Long-press an inbox conversation to start multi-select. The selection menu can mark conversations read, pin them, add them to Favorites, or move them to Recently deleted. Long-press a message to copy it or delete it individually. Recently deleted is available in the inbox menu and Settings. Tap to inspect an item, or long-press to select several for restoring or permanently removing from Pixel SMS. Items are restorable for 30 days. Pixel SMS removes expired carrier messages from Android’s message store when it holds the default messaging role. Android schedules periodic cleanup in the background.
+
+The optional OTP cleanup moves contextual 4–8 digit codes in carrier SMS and local messages to Recently deleted after 24 hours. Pixel SMS checks the age on inbox refresh and uses periodic Android jobs while it is closed and holds the default messaging role. Restored codes stay in the conversation.
+
+Search and New conversation can match names and numbers in the device address book after contact access is granted. An unsaved number can open the phone’s SMS composer without adding a contact. The contact picker is also available when assigning a number to an existing preview conversation. The SIM button uses Android’s active subscriptions when phone permission is granted. This selection is saved per conversation for the preview.
+
+## Device SMS
+
+Select **Show phone SMS** to display the latest 4,000 sent or received SMS records. Carrier MMS history appears in the same inbox. On first launch, Pixel SMS offers Android’s default messaging prompt and requests Contacts access. With Send SMS permission, the composer sends directly through Android’s carrier SMS service. Pins, favorites, and trash apply inside Pixel SMS. When it is the default app, Pixel SMS saves new incoming messages and updates carrier read status. The system SMS records stay available in your default messaging app. Inbox rows show a time for messages dated today and a date for older messages. **Settings → SMS notifications → Enable SMS alerts** requests Android's SMS and notification permissions. When Android delivers an incoming SMS to Pixel SMS, a normal alert offers Reply for numbered senders and Mark as read. Recognized verification codes offer Copy OTP and Mark as read. Android can restrict access to some OTP messages for apps outside the SMS role. Attach a photo to send it as carrier MMS with an optional caption. When Pixel SMS is the default app, it receives and downloads carrier MMS. Internet messaging and backup and restore remain open.
+
+## Device QA
+
+Pixel SMS requires Android 11 (API 30) or newer and targets Android 17 (API 37). The Android test APK includes a device runner for every theme, icon, and background combination, settings, search and filters, trash and conversation actions, notification fixtures, and a photo MMS codec round trip. Build it with `gradlew.bat assembleDebugAndroidTest` and run `adb shell am instrument -w -r com.pixelsms.app.test/com.pixelsms.app.PixelQaInstrumentation` with the app’s SMS and notification permissions granted. The standard run uses synthetic notification inputs and restores the app preferences it changes. A separate opt-in send mode takes an explicitly approved test recipient and verifies that Android reports success and the sent message appears in the conversation.
+
+The carrier MMS PDU codec includes Apache-2.0 source from [AOSP Messaging](https://android.googlesource.com/platform/packages/apps/Messaging/+/de315b762312dd1a5d2bbd16e62ef2bd123f61e5/), with local Android collection and input-boundary adjustments. The APK includes the license text.
+
+## License
+
+Pixel SMS source code is available under the [Apache License 2.0](LICENSE). Existing third-party source notices are retained.

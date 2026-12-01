@@ -1,0 +1,27 @@
+plugins {
+    id 'com.android.application' version '9.1.1'
+}
+
+android {
+    namespace 'com.pixelsms.app'
+    compileSdk 37
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    defaultConfig {
+        applicationId 'com.pixelsms.app'
+        minSdk 30
+        targetSdk 37
+        versionCode 1
+        versionName '0.1.0'
+        testInstrumentationRunner 'com.pixelsms.app.PixelQaInstrumentation'
+    }
+}
+
+dependencies {
+    implementation "androidx.emoji2:emoji2-bundled:1.7.0"
+    implementation "androidx.emoji2:emoji2-views:1.7.0"
+}
