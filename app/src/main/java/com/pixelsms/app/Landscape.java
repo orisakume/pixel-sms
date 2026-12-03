@@ -2,6 +2,7 @@ package com.pixelsms.app;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.RectF;
 import android.util.LruCache;
@@ -21,10 +22,15 @@ final class Landscape extends View {
     private static final LruCache<SceneKey, Bitmap> BACKDROPS = new LruCache<>(8 * 1024 * 1024) {
         @Override protected int sizeOf(SceneKey key, Bitmap bitmap) { return bitmap.getAllocationByteCount(); }
     };
+    private static final LruCache<Integer, Bitmap> FESTIVAL_PHOTOS = new LruCache<>(10 * 1024 * 1024) {
+        @Override protected int sizeOf(Integer resource, Bitmap bitmap) { return bitmap.getAllocationByteCount(); }
+    };
     private record SceneKey(int style, boolean daylight, boolean preserveAspect, int width, int height) {}
 
     private Picture scene;
     private Bitmap backdrop;
+    private final int photoResource;
+    private final RectF photoBounds = new RectF();
     private final RectF artBounds = new RectF(0, 0, 360, 520);
     private final float[][] diwaliEmbers = new float[4][44];
     private final int[] diwaliCounts = new int[4];
@@ -65,14 +71,22 @@ final class Landscape extends View {
     }
 
     Landscape(Context context, int style, boolean daylight, boolean motion, boolean preserveAspect) {
-        this(context, style, daylight, motion, preserveAspect, false);
+        this(context, style, daylight, motion, preserveAspect, false, false);
     }
 
-    Landscape(Context context, int style, boolean daylight, boolean motion, boolean preserveAspect, boolean particlesOnly) {
+    Landscape(Context context, int style, boolean daylight, boolean motion, boolean preserveAspect,
+              boolean particlesOnly, boolean amoled) {
         super(context);
+        photoResource = switch (style) {
+            case NewFestival.HOLI -> daylight ? R.drawable.wallpaper_holi_light :
+                amoled ? R.drawable.wallpaper_holi_amoled : R.drawable.wallpaper_holi_dark;
+            case NewFestival.UGADI -> R.drawable.wallpaper_ugadi;
+            case NewFestival.GANESH -> R.drawable.wallpaper_ganesh;
+            default -> 0;
+        };
         this.preserveAspect = preserveAspect;
         this.particlesOnly = particlesOnly;
-        this.style = Math.max(0, Math.min(style, SKIES.length - 1));
+        this.style = Math.max(0, Math.min(style, NewFestival.HOLI + NewFestival.count() - 1));
         this.daylight = daylight;
         this.motion = motion && android.animation.ValueAnimator.areAnimatorsEnabled();
         nightSky = this.motion && this.style <= 1 ? new NightSkyMotion(this.style, daylight, started) : null;
@@ -81,17 +95,21 @@ final class Landscape extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         if (getHeight() == 0 || getWidth() == 0) return;
+        boolean photoDrawn = !particlesOnly && photoResource != 0 && drawFestivalPhoto(canvas);
         canvas.save();
         float scale = coverScale();
         if (preserveAspect) {
             canvas.translate((getWidth() - 360 * scale) / 2, (getHeight() - 520 * scale) * .45f);
             canvas.scale(scale, scale);
         } else canvas.scale(getWidth() / 360f, getHeight() / 520f);
-        if (!particlesOnly) drawBackdrop(canvas);
+        if (!particlesOnly && !photoDrawn) drawBackdrop(canvas);
         long now = SystemClock.uptimeMillis();
         float seconds = (now - started) / 1000f;
         boolean hasParticles = style >= 2 && style != FestivalCalendar.CHRISTMAS;
-        if (hasParticles && motion) particles(canvas, seconds);
+        if (hasParticles && motion) {
+            if (NewFestival.includes(style)) FestivalScenes.motion(canvas, paint, style, seconds);
+            else particles(canvas, seconds);
+        }
         long skyDelay = nightSky == null ? -1 : nightSky.draw(canvas, now,
             aspectCorrection());
         float sinceTouch = (now - touched) / 1000f;
@@ -122,6 +140,35 @@ final class Landscape extends View {
 
     private float aspectCorrection() {
         return preserveAspect ? 1f : getWidth() * 520f / (getHeight() * 360f);
+    }
+
+    private boolean drawFestivalPhoto(Canvas canvas) {
+        if (backdrop == null) {
+            backdrop = FESTIVAL_PHOTOS.get(photoResource);
+            if (backdrop == null) {
+                backdrop = BitmapFactory.decodeResource(getResources(), photoResource);
+                if (backdrop == null) return false;
+                FESTIVAL_PHOTOS.put(photoResource, backdrop);
+            }
+        }
+        float horizontal = getWidth() / (float) backdrop.getWidth();
+        float vertical = getHeight() / (float) backdrop.getHeight();
+        // On wide screens, keep the top and bottom artwork in view.
+        boolean fit = preserveAspect && getHeight() >= getWidth() * .55f && horizontal > vertical;
+        float scale = fit ? vertical : Math.max(horizontal, vertical);
+        float width = backdrop.getWidth() * scale, height = backdrop.getHeight() * scale;
+        float left = (getWidth() - width) / 2;
+        float top = getHeight() < dpForPhoto(430) ? getHeight() - height : (getHeight() - height) / 2;
+        if (fit) canvas.drawColor(style == NewFestival.UGADI ? 0xff061912 :
+            style == NewFestival.GANESH ? 0xff18061d :
+                daylight ? 0xfff8ebe5 : photoResource == R.drawable.wallpaper_holi_amoled ? Color.BLACK : 0xff1a102d);
+        photoBounds.set(left, top, left + width, top + height);
+        canvas.drawBitmap(backdrop, null, photoBounds, bitmapPaint);
+        return true;
+    }
+
+    private float dpForPhoto(int dp) {
+        return dp * getResources().getDisplayMetrics().density;
     }
 
     private void drawBackdrop(Canvas canvas) {
@@ -159,6 +206,10 @@ final class Landscape extends View {
     }
 
     private void drawScene(Canvas canvas) {
+        if (NewFestival.includes(style)) {
+            FestivalScenes.backdrop(canvas, paint, style, daylight);
+            return;
+        }
         if (style == FestivalCalendar.BHOGI) {
             harvestDawn(canvas);
             return;

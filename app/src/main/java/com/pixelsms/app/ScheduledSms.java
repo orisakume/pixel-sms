@@ -1,0 +1,105 @@
+package com.pixelsms.app;
+
+import android.app.AlarmManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import org.json.JSONObject;
+
+public final class ScheduledSms extends BroadcastReceiver {
+    record Entry(String id, String number, String body, int sim, long when, boolean failed) {}
+
+    private static SharedPreferences queue(Context context) {
+        return context.getSharedPreferences("scheduled_sms", Context.MODE_PRIVATE);
+    }
+
+    private static PendingIntent alarm(Context context, String id) {
+        Intent intent = new Intent(context, ScheduledSms.class)
+            .setData(new Uri.Builder().scheme("pixelsms").authority("scheduled").appendPath(id).build());
+        return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    static boolean add(Context context, String number, String body, int sim, long when) {
+        String id = java.util.UUID.randomUUID().toString();
+        try {
+            JSONObject entry = new JSONObject().put("number", number).put("body", body)
+                .put("sim", sim).put("when", when);
+            if (!queue(context).edit().putString(id, entry.toString()).commit()) return false;
+            arm(context, id, when);
+            return true;
+        } catch (RuntimeException | org.json.JSONException error) {
+            cancel(context, id);
+            return false;
+        }
+    }
+
+    private static void arm(Context context, String id, long when) {
+        context.getSystemService(AlarmManager.class).setAndAllowWhileIdle(
+            AlarmManager.RTC_WAKEUP, Math.max(when, System.currentTimeMillis()), alarm(context, id));
+    }
+
+    static void cancel(Context context, String id) {
+        queue(context).edit().remove(id).commit();
+        context.getSystemService(AlarmManager.class).cancel(alarm(context, id));
+    }
+
+    static java.util.List<Entry> entries(Context context) {
+        var rows = new java.util.ArrayList<Entry>();
+        for (var item : queue(context).getAll().entrySet()) {
+            try {
+                JSONObject json = new JSONObject((String) item.getValue());
+                rows.add(new Entry(item.getKey(), json.getString("number"), json.getString("body"),
+                    json.getInt("sim"), json.getLong("when"), json.optBoolean("failed")));
+            } catch (org.json.JSONException invalid) {
+                android.util.Log.w("PixelSms", "Invalid scheduled SMS entry");
+            }
+        }
+        rows.sort(java.util.Comparator.comparingLong(Entry::when));
+        return rows;
+    }
+
+    static void rearm(Context context) {
+        for (Entry entry : entries(context)) {
+            if (!entry.failed()) arm(context, entry.id(), entry.when());
+        }
+    }
+
+    @Override public void onReceive(Context context, Intent intent) {
+        if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
+            rearm(context);
+            return;
+        }
+        Uri data = intent.getData();
+        if (data == null || !"scheduled".equals(data.getAuthority())) return;
+        String id = data.getLastPathSegment();
+        if (id == null) return;
+        SharedPreferences queue = queue(context);
+        String raw = queue.getString(id, null);
+        if (raw == null) return;
+        try {
+            JSONObject entry = new JSONObject(raw);
+            if (entry.optBoolean("failed")) return;
+            long when = entry.getLong("when");
+            if (when > System.currentTimeMillis()) {
+                arm(context, id, when);
+                return;
+            }
+            // Claim the send durably before handing it to the carrier to avoid duplicate sends.
+            if (!queue.edit().remove(id).commit()) return;
+            try {
+                if (!NativeSms.allowed(context) || !NativeMms.isDefault(context)) {
+                    throw new IllegalStateException("SMS access unavailable");
+                }
+                NativeSms.send(context, entry.getString("number"), entry.getString("body"), entry.getInt("sim"));
+            } catch (RuntimeException | org.json.JSONException failure) {
+                queue.edit().putString(id, entry.put("failed", true).toString()).apply();
+                android.util.Log.w("PixelSms", "Scheduled SMS could not be sent");
+            }
+        } catch (org.json.JSONException invalid) {
+            cancel(context, id);
+        }
+    }
+}

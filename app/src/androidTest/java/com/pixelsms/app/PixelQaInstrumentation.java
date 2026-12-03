@@ -39,6 +39,7 @@ public final class PixelQaInstrumentation extends Instrumentation {
     private boolean testCarrierTrash;
     private boolean testMotionTiming;
     private boolean motionOnly;
+    private boolean scheduledLive;
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
@@ -48,6 +49,7 @@ public final class PixelQaInstrumentation extends Instrumentation {
         testCarrierTrash = arguments != null && "true".equals(arguments.getString("carrierTrash"));
         testMotionTiming = arguments != null && "true".equals(arguments.getString("motionTiming"));
         motionOnly = arguments != null && "true".equals(arguments.getString("motionOnly"));
+        scheduledLive = arguments != null && "true".equals(arguments.getString("scheduledLive"));
         start();
     }
 
@@ -60,6 +62,10 @@ public final class PixelQaInstrumentation extends Instrumentation {
             verifyLiveSms(outcome);
             return;
         }
+        if (scheduledLive) {
+            verifyScheduledDelivery(outcome);
+            return;
+        }
         baseline = prefs.getAll();
         try {
             prefs.edit().putBoolean("lock", false).putBoolean("smsSetupSeen", true)
@@ -69,14 +75,16 @@ public final class PixelQaInstrumentation extends Instrumentation {
             waitForIdleSync();
             if (motionOnly) exerciseMotionTiming();
             else {
-                runChecked(this::exerciseUi);
                 if (testKeyboard) exerciseVisibleKeyboard();
+                exerciseCopyOtpFromChat();
+                runChecked(this::exerciseUi);
                 if (testCarrierTrash) exerciseCarrierTrashProvider();
                 if (testMotionTiming) exerciseMotionTiming();
                 exerciseNotifications();
                 exerciseNotificationProfile();
                 exerciseModernEmoji();
                 exerciseMmsCodec();
+                exerciseScheduledSms();
                 if (incomingFixture != null) verifyIncomingFixture();
             }
         } catch (Throwable failure) {
@@ -91,6 +99,100 @@ public final class PixelQaInstrumentation extends Instrumentation {
         }
         outcome.putString("stream", "\n" + report);
         finish(status, outcome);
+    }
+
+    private void verifyScheduledDelivery(Bundle outcome) {
+        int result = Activity.RESULT_CANCELED;
+        String body = "Pixel test scheduled SMS " + System.currentTimeMillis();
+        try {
+            expect("1".equals(emulatorFlag()), "Scheduled-live test requires an emulator");
+            expect(ScheduledSms.add(context, FIXTURE_SENDER, body, -1, System.currentTimeMillis() + 2_000),
+                "Could not schedule test SMS");
+            long deadline = SystemClock.uptimeMillis() + 45_000;
+            while (SystemClock.uptimeMillis() < deadline) {
+                try (var rows = context.getContentResolver().query(Telephony.Sms.CONTENT_URI,
+                        new String[]{"type"}, "body=?", new String[]{body}, null)) {
+                    if (rows != null && rows.moveToFirst()) {
+                        expect(rows.getInt(0) != Telephony.Sms.MESSAGE_TYPE_FAILED, "Emulator radio rejected scheduled SMS");
+                        if (rows.getInt(0) == Telephony.Sms.MESSAGE_TYPE_SENT) {
+                            report.append("Android alarm fired and the scheduled SMS reached Sent.\n");
+                            result = Activity.RESULT_OK;
+                            break;
+                        }
+                    }
+                }
+                SystemClock.sleep(200);
+            }
+            expect(result == Activity.RESULT_OK, "Timed out waiting for the scheduled carrier send");
+        } catch (Throwable error) {
+            report.append("FAILED: ").append(error).append('\n');
+        } finally {
+            for (ScheduledSms.Entry entry : ScheduledSms.entries(context)) {
+                if (entry.body().equals(body)) ScheduledSms.cancel(context, entry.id());
+            }
+        }
+        outcome.putString("stream", "\n" + report);
+        finish(result, outcome);
+    }
+
+    private String emulatorFlag() throws java.io.IOException {
+        try (var input = new android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                getUiAutomation().executeShellCommand("getprop ro.kernel.qemu"))) {
+            return new String(input.readAllBytes(), StandardCharsets.UTF_8).trim();
+        }
+    }
+
+    private void exerciseCopyOtpFromChat() {
+        var previousClip = new java.util.concurrent.atomic.AtomicReference<android.content.ClipData>();
+        runChecked(() -> {
+            var clipboard = context.getSystemService(ClipboardManager.class);
+            previousClip.set(clipboard.getPrimaryClip());
+            Object saved = get(activity, "conversations");
+            int previousChat = (int) get(activity, "selectedChat");
+            try {
+                String text = "Your OTP is 820731";
+                var chat = chat("OTP test", text, "SMS", "OTP", false);
+                JSONObject message = chat.optJSONArray("messages").optJSONObject(0);
+                message.put("time", "10:24");
+                set(activity, "conversations", new JSONArray().put(chat));
+                set(activity, "selectedChat", 0);
+                invoke("render");
+                View bubble = findLabel((View) get(activity, "root"), text);
+                while (bubble != null && !bubble.isLongClickable()) {
+                    bubble = bubble.getParent() instanceof View parent ? parent : null;
+                }
+                expect(bubble != null && bubble.performLongClick(), "OTP message actions unavailable");
+                clickDialogLabel("Copy OTP");
+                var copied = clipboard.getPrimaryClip();
+                expect(copied != null && "820731".contentEquals(copied.getItemAt(0).getText()),
+                    "Copy OTP from chat did not copy just the code");
+            } catch (org.json.JSONException error) {
+                throw new AssertionError(error);
+            } finally {
+                set(activity, "conversations", saved);
+                set(activity, "selectedChat", previousChat);
+                if (previousClip.get() == null) clipboard.clearPrimaryClip();
+                else clipboard.setPrimaryClip(previousClip.get());
+                invoke("render");
+            }
+        });
+        report.append("Chat OTP copy puts only the code on the clipboard.\n");
+    }
+
+    private void exerciseScheduledSms() {
+        long future = System.currentTimeMillis() + 3_600_000;
+        var before = ScheduledSms.entries(context).stream().map(ScheduledSms.Entry::id).collect(java.util.stream.Collectors.toList());
+        expect(ScheduledSms.add(context, FIXTURE_SENDER, "Scheduled SMS fixture", -1, future), "Could not queue SMS");
+        var entry = ScheduledSms.entries(context).stream().filter(item -> !before.contains(item.id()))
+            .findFirst().orElseThrow();
+        try {
+            expect(entry.when() == future && entry.number().equals(FIXTURE_SENDER), "Schedule did not persist");
+        } finally {
+            ScheduledSms.cancel(context, entry.id());
+        }
+        expect(ScheduledSms.entries(context).stream().noneMatch(item -> item.id().equals(entry.id())),
+            "Cancelled SMS remained queued");
+        report.append("Scheduled SMS persists and can be cancelled.\n");
     }
 
     private void verifyIncomingFixture() {
@@ -368,26 +470,32 @@ public final class PixelQaInstrumentation extends Instrumentation {
 
     private void exerciseMatrix() {
         int[] icons = (int[]) get(null, "ICONS");
-        int themes = FestivalCalendar.HALLOWEEN + 1;
+        int themes = NewFestival.HOLI + NewFestival.count();
         int count = 0;
         Bitmap drawing = Bitmap.createBitmap(360, 780, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(drawing);
         try {
             for (int theme = 0; theme < themes; theme++) {
-                for (int icon = 0; icon < icons.length; icon++) {
-                    expect(context.getDrawable(icons[icon]) != null, "Missing icon art");
+                boolean newFestival = NewFestival.includes(theme);
+                int[] overrides = newFestival ? new int[]{-1, 0} :
+                    java.util.stream.IntStream.range(0, NewFestival.FIRST_ICON).toArray();
+                for (int icon : overrides) {
                     for (boolean full : new boolean[]{false, true}) {
-                        prefs.edit().putInt("scene", theme).putInt("iconOverride", icon)
-                            .putBoolean("fullBackground", full).apply();
-                        render(0);
-                        expect((int) get(activity, "scene") == theme, "Wrong active theme");
-                        expect((int) invoke("activeIcon") == icon, "Wrong manual icon");
-                        View screen = (View) get(activity, "root");
-                        screen.measure(View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY),
-                            View.MeasureSpec.makeMeasureSpec(780, View.MeasureSpec.EXACTLY));
-                        screen.layout(0, 0, 360, 780);
-                        screen.draw(canvas);
-                        count++;
+                        for (int mode : newFestival || icon == 0 ? new int[]{1, 2, 3} : new int[]{2}) {
+                            prefs.edit().putInt("scene", theme).putInt("iconOverride", icon)
+                                .putInt("mode", mode).putBoolean("fullBackground", full).apply();
+                            render(0);
+                            int expectedIcon = icon >= 0 ? icon : NewFestival.FIRST_ICON + theme - NewFestival.HOLI;
+                            expect(context.getDrawable(icons[expectedIcon]) != null, "Missing icon art");
+                            expect((int) get(activity, "scene") == theme, "Wrong active theme");
+                            expect((int) invoke("activeIcon") == expectedIcon, "Wrong icon");
+                            View screen = (View) get(activity, "root");
+                            screen.measure(View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY),
+                                View.MeasureSpec.makeMeasureSpec(780, View.MeasureSpec.EXACTLY));
+                            screen.layout(0, 0, 360, 780);
+                            screen.draw(canvas);
+                            count++;
+                        }
                     }
                 }
             }
@@ -416,6 +524,23 @@ public final class PixelQaInstrumentation extends Instrumentation {
         expect(FestivalCalendar.resolve(LocalDate.of(2027, 10, 31), 0, true, "2027-10-31") == 0, "Manual override");
         expect(FestivalCalendar.resolve(LocalDate.of(2027, 10, 31), 0, true, "") == FestivalCalendar.HALLOWEEN,
             "Automatic Halloween");
+        expect(FestivalCalendar.festivalOn(LocalDate.of(2027, 3, 22)) == NewFestival.HOLI, "Holi date");
+        expect(FestivalCalendar.festivalOn(LocalDate.of(2027, 4, 7)) == NewFestival.UGADI, "Ugadi date");
+        expect(FestivalCalendar.festivalOn(LocalDate.of(2027, 9, 4)) == NewFestival.GANESH, "Ganesh date");
+        expect(FestivalCalendar.festivalOn(LocalDate.of(2027, 9, 12)) == NewFestival.ONAM, "Onam date");
+        for (int day = 0; day < 9; day++) {
+            expect(FestivalCalendar.festivalOn(LocalDate.of(2027, 9, 30).plusDays(day)) ==
+                NewFestival.NAVARATRI + day, "Navaratri day " + (day + 1));
+        }
+        render(2);
+        clickLabel("Navaratri · Nine days");
+        var picker = (android.app.Dialog) get(activity, "glassDialog");
+        for (int day = 0; day < 9; day++) {
+            String name = (day + 1) + " · " + NewFestival.art(NewFestival.NAVARATRI + day).name();
+            View menu = picker.getWindow().getDecorView();
+            expect(hasLabel(menu, name) || hasLabel(menu, name + " ✓"), "Missing Navaratri picker day " + (day + 1));
+        }
+        picker.dismiss();
         report.append("Festival dates, automatic mode and manual override.\n");
     }
 
@@ -682,18 +807,20 @@ public final class PixelQaInstrumentation extends Instrumentation {
 
     private void exerciseSettings() {
         String[] names = {"Full background", "Liquid glass dock", "Animations", "Haptic feedback",
-            "Screen privacy", "OTP auto-delete"};
+            "Screen privacy", "OTP auto-delete after 24 hours"};
         String[] keys = {"fullBackground", "liquidGlassDock", "animation", "haptics", "secure", "otpCleanup"};
         for (int i = 0; i < names.length; i++) {
             prefs.edit().putBoolean(keys[i], false).apply();
             render(3);
-            clickLabel(names[i]);
+            clickLabel("Quick Settings");
+            clickDialogLabel(names[i]);
             expect(prefs.getBoolean(keys[i], false), "Setting did not turn on: " + names[i]);
             if (keys[i].equals("secure")) {
                 expect((activity.getWindow().getAttributes().flags & 8192) != 0, "Screen privacy flag missing");
             }
-            clickLabel(names[i]);
+            clickDialogLabel(names[i]);
             expect(!prefs.getBoolean(keys[i], true), "Setting did not turn off: " + names[i]);
+            ((android.app.Dialog) get(activity, "glassDialog")).dismiss();
         }
         String[] appearances = {"System", "Light", "Dark", "AMOLED"};
         for (int i = 0; i < appearances.length; i++) {
@@ -708,10 +835,13 @@ public final class PixelQaInstrumentation extends Instrumentation {
         }
         if (context.getSystemService(android.app.KeyguardManager.class).isDeviceSecure()) {
             clickLabel("App lock");
-            expect(prefs.getBoolean("lock", false) && (boolean) get(activity, "locked"), "App lock did not activate");
+            expect(!prefs.getBoolean("lock", false) && !(boolean) get(activity, "locked"), "Opening App Lock enabled it");
+            clickDialogLabel("PIN, pattern or password");
+            expect(prefs.getBoolean("lock", false) && !(boolean) get(activity, "locked"), "App Lock did not enable without locking immediately");
             set(activity, "locked", false);
             render(3);
             clickLabel("App lock");
+            clickDialogLabel("Turn off app lock");
             expect(!prefs.getBoolean("lock", true), "App lock setting did not turn off");
             report.append("App lock on/off and locked state; credential entry excluded.\n");
         }
@@ -904,10 +1034,8 @@ public final class PixelQaInstrumentation extends Instrumentation {
         portrait.eraseColor(0xff9d71cc);
         var profile = new SmsNotifications.ContactProfile("Test contact", portrait);
         Notification notice = SmsNotifications.build(context, FIXTURE_SENDER, "Hello", System.currentTimeMillis(), profile);
-        var messages = Notification.MessagingStyle.Message.getMessagesFromBundleArray(
-            notice.extras.getParcelableArray(Notification.EXTRA_MESSAGES));
-        expect(messages.size() == 1 && "Test contact".contentEquals(messages.get(0).getSenderPerson().getName()) &&
-            messages.get(0).getSenderPerson().getIcon() != null, "Saved contact photo and name were missing");
+        expect("Test contact".contentEquals(notice.extras.getCharSequence(Notification.EXTRA_TITLE)) &&
+            notice.getLargeIcon() != null, "Saved contact photo and name were missing");
         prefs.edit().putBoolean("lock", true).apply();
         try {
             Notification hidden = SmsNotifications.build(context, FIXTURE_SENDER, "Hello", System.currentTimeMillis(), profile);
@@ -923,18 +1051,9 @@ public final class PixelQaInstrumentation extends Instrumentation {
     private void exerciseNotifications() throws Exception {
         expect(SmsNotifications.canReceive(context), "Notification test needs SMS and notification permission");
         runChecked(() -> {
-            prefs.edit().putBoolean(SmsNotifications.ENABLED, false).putBoolean("lock", false).apply();
+            prefs.edit().putBoolean("lock", false).apply();
             render(3);
-            clickLabel("SMS notifications");
-            clickDialogLabel("Enable SMS alerts");
-            expect(prefs.getBoolean(SmsNotifications.ENABLED, false), "SMS notifications toggle");
-            if (context.getSystemService(NotificationManager.class).getActiveNotifications().length == 0) {
-                clickLabel("SMS notifications");
-                clickDialogLabel("Turn off SMS alerts");
-                expect(!prefs.getBoolean(SmsNotifications.ENABLED, true), "SMS notifications did not turn off");
-                clickLabel("SMS notifications");
-                clickDialogLabel("Enable SMS alerts");
-            }
+            expect(!hasLabel((View) get(activity, "root"), "SMS notifications"), "Removed setting is still visible");
         });
         var previousClip = new java.util.concurrent.atomic.AtomicReference<android.content.ClipData>();
         runChecked(() -> previousClip.set(context.getSystemService(ClipboardManager.class).getPrimaryClip()));
@@ -942,8 +1061,8 @@ public final class PixelQaInstrumentation extends Instrumentation {
         postFixture("Your OTP is " + code);
         Notification otp = awaitNotification("Copy OTP");
         expect(hasAction(otp, "Copy OTP") && hasAction(otp, "Mark as read"), "OTP actions missing");
-        expect(!otp.extras.getCharSequence(Notification.EXTRA_TEXT, "").toString().contains(code),
-            "OTP exposed in notification text");
+        expect(otp.extras.getCharSequence(Notification.EXTRA_TEXT, "").toString().contains(code),
+            "OTP message body missing from notification text");
         otp.actions[0].actionIntent.send();
         SystemClock.sleep(700);
         waitForIdleSync();
@@ -1044,7 +1163,8 @@ public final class PixelQaInstrumentation extends Instrumentation {
         View target = findLabel(root, label);
         expect(target != null, "Missing setting: " + label);
         while (!target.isClickable() && target.getParent() instanceof View parent) target = parent;
-        expect(target.performClick(), "Unable to choose " + label);
+        if (target instanceof android.widget.Switch control) control.toggle();
+        else expect(target.performClick(), "Unable to choose " + label);
     }
 
     private static boolean hasLabel(View view, String label) { return findLabel(view, label) != null; }
@@ -1062,9 +1182,9 @@ public final class PixelQaInstrumentation extends Instrumentation {
 
     private void restorePreferences() {
         var editor = prefs.edit();
-        for (String key : new String[]{"lock", "autoFestival", "otpCleanup", "animation", "liquidGlassDock",
+        for (String key : new String[]{"lock", "lockBiometric", "autoFestival", "otpCleanup", "animation", "liquidGlassDock",
             "scene", "iconOverride", "fullBackground", "haptics", "secure", "mode", "font", "accent", "palette",
-            "dynamic", "festivalOverrideDay", "deviceSmsState", "smsSetupSeen", "conversations", SmsNotifications.ENABLED}) {
+            "dynamic", "festivalOverrideDay", "deviceSmsState", "smsSetupSeen", "conversations"}) {
             Object value = baseline.get(key);
             if (value instanceof Boolean flag) editor.putBoolean(key, flag);
             else if (value instanceof Integer number) editor.putInt(key, number);

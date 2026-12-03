@@ -16,6 +16,23 @@ final class FestivalCalendar {
         if (MonthDay.from(date).equals(MonthDay.of(12, 25))) return CHRISTMAS;
         if (date.equals(DIWALI_DATES.get(date.getYear()))) return DIWALI;
         if (MonthDay.from(date).equals(MonthDay.of(10, 31))) return HALLOWEEN;
+        int newFestival = switch (date.toString()) {
+            case "2026-03-04", "2027-03-22" -> NewFestival.HOLI;
+            case "2026-03-19", "2027-04-07" -> NewFestival.UGADI;
+            case "2026-09-14", "2027-09-04" -> NewFestival.GANESH;
+            case "2026-08-26", "2027-09-12" -> NewFestival.ONAM;
+            default -> -1;
+        };
+        if (newFestival >= 0) return newFestival;
+        LocalDate navaratri = switch (date.getYear()) {
+            case 2026 -> LocalDate.of(2026, 10, 11);
+            case 2027 -> LocalDate.of(2027, 9, 30);
+            default -> null;
+        };
+        if (navaratri != null) {
+            long day = java.time.temporal.ChronoUnit.DAYS.between(navaratri, date);
+            if (day >= 0 && day < 9) return NewFestival.NAVARATRI + (int) day;
+        }
         LocalDate harvest = SANKRANTHI_DATES.get(date.getYear());
         if (harvest == null) return -1;
         if (date.equals(harvest.minusDays(1))) return BHOGI;

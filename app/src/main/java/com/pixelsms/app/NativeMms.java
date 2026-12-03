@@ -246,7 +246,7 @@ public class NativeMms extends BroadcastReceiver {
                     intent.getStringExtra("transaction"));
                 long noticeId = intent.getLongExtra("noticeId", -1);
                 if (noticeId >= 0) context.getContentResolver().delete(noticeUri(noticeId), "m_type=130", null);
-                if (context.getSharedPreferences("pixel", Context.MODE_PRIVATE).getBoolean(SmsNotifications.ENABLED, false)) {
+                if (SmsNotifications.canReceive(context)) {
                     SmsNotifications.postMms(context, sender, System.currentTimeMillis());
                 }
                 acknowledge(context, intent.getStringExtra("transaction"), sub);

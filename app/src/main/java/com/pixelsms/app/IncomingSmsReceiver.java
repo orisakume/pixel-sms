@@ -42,8 +42,7 @@ public final class IncomingSmsReceiver extends BroadcastReceiver {
                 return;
             }
         }
-        if (SmsNotifications.canReceive(context) &&
-            context.getSharedPreferences("pixel", Context.MODE_PRIVATE).getBoolean(SmsNotifications.ENABLED, false)) {
+        if (SmsNotifications.canReceive(context)) {
             SmsNotifications.post(context, sender, body.toString(), received);
         }
     }

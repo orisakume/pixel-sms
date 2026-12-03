@@ -16,7 +16,8 @@ import java.util.ArrayList;
 public final class FestivalReceiver extends BroadcastReceiver {
     private static final String[] ALIASES = {".Pixel", ".Midnight", ".Diwali", ".Christmas", ".Sankranthi",
         ".Opal", ".Bhogi", ".Kanuma", ".Sakura", ".DiwaliDiyas", ".SankranthiHarvest",
-        ".KanumaCattle", ".SankranthiKites", ".ChristmasSnowman", ".SakuraCollection", ".Holi", ".Halloween"};
+        ".KanumaCattle", ".SankranthiKites", ".ChristmasSnowman", ".SakuraCollection", ".Holi", ".Halloween",
+        ".Festival_holi", ".Festival_ugadi", ".Festival_ganesh", ".Festival_onam", ".Festival_shailaputri", ".Festival_brahmacharini", ".Festival_chandraghanta", ".Festival_kushmanda", ".Festival_skandamata", ".Festival_katyayani", ".Festival_kalaratri", ".Festival_mahagauri", ".Festival_siddhidatri" };
 
     @Override public void onReceive(Context context, Intent intent) {
         SharedPreferences prefs = context.getSharedPreferences("pixel", Context.MODE_PRIVATE);
@@ -31,6 +32,7 @@ public final class FestivalReceiver extends BroadcastReceiver {
     static int icon(SharedPreferences prefs, int scene) {
         int override = prefs.getInt("iconOverride", -1);
         if (override >= 0 && override < ALIASES.length) return override;
+        if (NewFestival.includes(scene)) return NewFestival.FIRST_ICON + scene - NewFestival.HOLI;
         return switch (scene) {
             case 2 -> 8;
             case FestivalCalendar.DIWALI -> 2;

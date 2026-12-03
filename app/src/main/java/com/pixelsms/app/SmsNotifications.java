@@ -5,7 +5,6 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
-import android.app.Person;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -22,7 +21,6 @@ import android.os.PersistableBundle;
 import java.time.LocalDate;
 
 final class SmsNotifications {
-    static final String ENABLED = "smsAlertsEnabled";
     static final String CHANNEL = "received_sms";
     static final String ADDRESS = "sender";
     static final String ARRIVAL = "arrival";
@@ -60,7 +58,7 @@ final class SmsNotifications {
             case FestivalCalendar.HALLOWEEN -> 0xffe28d52;
             default -> 0xffa16cdf;
         };
-        String summary = locked ? "New message" : otp.isEmpty() ? body : "Verification code";
+        String summary = locked ? "New message" : body;
         String displayName = locked ? "Pixel SMS" : contact == null ? sender : contact.name();
         Notification.Builder builder = new Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.notification_message)
@@ -74,17 +72,9 @@ final class SmsNotifications {
             .setContentIntent(PendingIntent.getActivity(context, 0,
                 new Intent(context, MainActivity.class).setData(actionUri("open", sender)),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
-        if (locked) {
-            builder.setStyle(new Notification.BigTextStyle().bigText(summary));
-        } else {
-            Person.Builder author = new Person.Builder().setName(displayName).setKey(sender);
-            if (contact != null && contact.photo() != null) {
-                Icon photo = Icon.createWithBitmap(contact.photo());
-                author.setIcon(photo);
-                builder.setLargeIcon(photo);
-            }
-            builder.setStyle(new Notification.MessagingStyle(new Person.Builder().setName("You").build())
-                .setGroupConversation(false).addMessage(summary, arrival, author.build()));
+        builder.setStyle(new Notification.BigTextStyle().bigText(summary));
+        if (!locked && contact != null && contact.photo() != null) {
+            builder.setLargeIcon(Icon.createWithBitmap(contact.photo()));
         }
         if (!locked && !otp.isEmpty()) {
             Intent copy = new Intent(context, NotificationActionActivity.class).setData(actionUri("copy", sender))
