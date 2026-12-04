@@ -26,6 +26,26 @@ final class Glyph extends View {
         canvas.scale(size / 24, size / 24);
         paint.setStyle(Paint.Style.STROKE);
         switch (kind) {
+            case "check" -> {
+                canvas.drawLine(4, 12, 10, 18, paint);
+                canvas.drawLine(10, 18, 20, 6, paint);
+            }
+            case "folder" -> {
+                Path folder = new Path();
+                folder.moveTo(3, 19);
+                folder.lineTo(3, 5);
+                folder.lineTo(10, 5);
+                folder.lineTo(13, 8);
+                folder.lineTo(21, 8);
+                folder.lineTo(21, 19);
+                folder.close();
+                canvas.drawPath(folder, paint);
+            }
+            case "time" -> {
+                canvas.drawCircle(12, 12, 8.5f, paint);
+                canvas.drawLine(12, 7, 12, 12, paint);
+                canvas.drawLine(12, 12, 15.5f, 14, paint);
+            }
             case "pin" -> {
                 Path pin = new Path();
                 pin.moveTo(8, 4);

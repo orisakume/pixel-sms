@@ -72,3 +72,5 @@ The carrier MMS PDU codec includes Apache-2.0 source from [AOSP Messaging](https
 ## License
 
 Pixel SMS source code is available under the [Apache License 2.0](LICENSE). Existing third-party source notices are retained.
+
+Atkinson Hyperlegible Next, Lexend, and Noto Sans Telugu are bundled as unmodified fonts under the SIL Open Font License 1.1. Their original copyright and license notices are included in [the APK license assets](app/src/main/assets/licenses/) and available under **Settings → About Pixel SMS → Font licenses**.

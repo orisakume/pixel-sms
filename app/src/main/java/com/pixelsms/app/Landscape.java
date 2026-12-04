@@ -81,12 +81,18 @@ final class Landscape extends View {
             case NewFestival.HOLI -> daylight ? R.drawable.wallpaper_holi_light :
                 amoled ? R.drawable.wallpaper_holi_amoled : R.drawable.wallpaper_holi_dark;
             case NewFestival.UGADI -> R.drawable.wallpaper_ugadi;
+            case SeasonalThemes.SPRING -> R.drawable.wallpaper_spring;
+            case SeasonalThemes.SUMMER -> R.drawable.wallpaper_summer;
+            case SeasonalThemes.MONSOON -> R.drawable.wallpaper_monsoon;
+            case SeasonalThemes.AUTUMN -> R.drawable.wallpaper_autumn;
+            case SeasonalThemes.DEW -> R.drawable.wallpaper_dew;
+            case SeasonalThemes.WINTER -> daylight ? R.drawable.wallpaper_winter : R.drawable.wallpaper_winter_night;
             case NewFestival.GANESH -> R.drawable.wallpaper_ganesh;
             default -> 0;
         };
         this.preserveAspect = preserveAspect;
         this.particlesOnly = particlesOnly;
-        this.style = Math.max(0, Math.min(style, NewFestival.HOLI + NewFestival.count() - 1));
+        this.style = Math.max(0, Math.min(style, SeasonalThemes.WINTER));
         this.daylight = daylight;
         this.motion = motion && android.animation.ValueAnimator.areAnimatorsEnabled();
         nightSky = this.motion && this.style <= 1 ? new NightSkyMotion(this.style, daylight, started) : null;
@@ -107,7 +113,8 @@ final class Landscape extends View {
         float seconds = (now - started) / 1000f;
         boolean hasParticles = style >= 2 && style != FestivalCalendar.CHRISTMAS;
         if (hasParticles && motion) {
-            if (NewFestival.includes(style)) FestivalScenes.motion(canvas, paint, style, seconds);
+            if (SeasonalThemes.includes(style)) SeasonalMotion.draw(canvas, paint, style, seconds);
+            else if (NewFestival.includes(style)) FestivalScenes.motion(canvas, paint, style, seconds);
             else particles(canvas, seconds);
         }
         long skyDelay = nightSky == null ? -1 : nightSky.draw(canvas, now,
@@ -144,11 +151,15 @@ final class Landscape extends View {
 
     private boolean drawFestivalPhoto(Canvas canvas) {
         if (backdrop == null) {
-            backdrop = FESTIVAL_PHOTOS.get(photoResource);
+            boolean thumbnail = getHeight() < dpForPhoto(200) && getWidth() < dpForPhoto(320);
+            int cacheKey = thumbnail ? -photoResource : photoResource;
+            backdrop = FESTIVAL_PHOTOS.get(cacheKey);
             if (backdrop == null) {
-                backdrop = BitmapFactory.decodeResource(getResources(), photoResource);
+                var options = new BitmapFactory.Options();
+                options.inSampleSize = thumbnail ? 2 : 1;
+                backdrop = BitmapFactory.decodeResource(getResources(), photoResource, options);
                 if (backdrop == null) return false;
-                FESTIVAL_PHOTOS.put(photoResource, backdrop);
+                FESTIVAL_PHOTOS.put(cacheKey, backdrop);
             }
         }
         float horizontal = getWidth() / (float) backdrop.getWidth();
@@ -206,6 +217,10 @@ final class Landscape extends View {
     }
 
     private void drawScene(Canvas canvas) {
+        if (SeasonalThemes.hasArt(style)) {
+            canvas.drawColor(daylight ? 0xffedf4e9 : 0xff121b17);
+            return;
+        }
         if (NewFestival.includes(style)) {
             FestivalScenes.backdrop(canvas, paint, style, daylight);
             return;

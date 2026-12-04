@@ -290,5 +290,47 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+        <activity-alias android:name=".Season_spring" android:targetActivity=".LauncherActivity"
+            android:enabled="false" android:icon="@drawable/season_spring" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".Season_summer" android:targetActivity=".LauncherActivity"
+            android:enabled="false" android:icon="@drawable/season_summer" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".Season_monsoon" android:targetActivity=".LauncherActivity"
+            android:enabled="false" android:icon="@drawable/season_monsoon" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".Season_autumn" android:targetActivity=".LauncherActivity"
+            android:enabled="false" android:icon="@drawable/season_autumn" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".Season_dew" android:targetActivity=".LauncherActivity"
+            android:enabled="false" android:icon="@drawable/season_dew" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".Season_winter" android:targetActivity=".LauncherActivity"
+            android:enabled="false" android:icon="@drawable/season_winter" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
     </application>
 </manifest>

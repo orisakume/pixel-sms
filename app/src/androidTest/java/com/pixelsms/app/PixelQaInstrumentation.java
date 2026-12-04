@@ -210,7 +210,9 @@ public final class PixelQaInstrumentation extends Instrumentation {
         metricsThread.start();
         var handler = new android.os.Handler(metricsThread.getLooper());
         try {
-            for (int scene : new int[]{FestivalCalendar.DIWALI, FestivalCalendar.CHRISTMAS}) {
+            for (int scene : new int[]{FestivalCalendar.DIWALI, FestivalCalendar.CHRISTMAS, SeasonalThemes.SPRING,
+                    SeasonalThemes.SUMMER, SeasonalThemes.MONSOON, SeasonalThemes.AUTUMN,
+                    SeasonalThemes.DEW, SeasonalThemes.WINTER}) {
                 for (boolean full : new boolean[]{false, true}) {
                     runChecked(() -> {
                         set(activity, "conversations", conversations());
@@ -245,7 +247,8 @@ public final class PixelQaInstrumentation extends Instrumentation {
                     measured.sort(Long::compareTo);
                     expect(measured.size() >= 15, "No stable frame samples for an animated theme");
                     double p95 = measured.get((int) Math.ceil(measured.size() * .95) - 1) / 1_000_000d;
-                    report.append(scene == FestivalCalendar.DIWALI ? "Diwali" : "Christmas")
+                    report.append(SeasonalThemes.includes(scene) ? SeasonalThemes.art(scene).name() :
+                        scene == FestivalCalendar.DIWALI ? "Diwali" : "Christmas")
                         .append(full ? " full background" : " blended background").append(": p95 ")
                         .append(String.format(java.util.Locale.ROOT, "%.1f ms", p95)).append(" over ")
                         .append(measured.size()).append(" frames");
@@ -393,6 +396,10 @@ public final class PixelQaInstrumentation extends Instrumentation {
             exerciseStartupInbox();
             exerciseMatrix();
             exerciseCalendar();
+            exerciseSchedulePicker();
+            exerciseLargeSelection();
+            exerciseInboxOptions();
+            exerciseSpamDetection();
             exerciseFilters();
             exerciseOrganization();
             exerciseCarrierOtp();
@@ -470,13 +477,13 @@ public final class PixelQaInstrumentation extends Instrumentation {
 
     private void exerciseMatrix() {
         int[] icons = (int[]) get(null, "ICONS");
-        int themes = NewFestival.HOLI + NewFestival.count();
+        int themes = SeasonalThemes.WINTER + 1;
         int count = 0;
         Bitmap drawing = Bitmap.createBitmap(360, 780, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(drawing);
         try {
             for (int theme = 0; theme < themes; theme++) {
-                boolean newFestival = NewFestival.includes(theme);
+                boolean newFestival = NewFestival.customArt(theme);
                 int[] overrides = newFestival ? new int[]{-1, 0} :
                     java.util.stream.IntStream.range(0, NewFestival.FIRST_ICON).toArray();
                 for (int icon : overrides) {
@@ -485,7 +492,7 @@ public final class PixelQaInstrumentation extends Instrumentation {
                             prefs.edit().putInt("scene", theme).putInt("iconOverride", icon)
                                 .putInt("mode", mode).putBoolean("fullBackground", full).apply();
                             render(0);
-                            int expectedIcon = icon >= 0 ? icon : NewFestival.FIRST_ICON + theme - NewFestival.HOLI;
+                            int expectedIcon = icon >= 0 ? icon : FestivalReceiver.icon(prefs, theme);
                             expect(context.getDrawable(icons[expectedIcon]) != null, "Missing icon art");
                             expect((int) get(activity, "scene") == theme, "Wrong active theme");
                             expect((int) invoke("activeIcon") == expectedIcon, "Wrong icon");
@@ -533,7 +540,8 @@ public final class PixelQaInstrumentation extends Instrumentation {
                 NewFestival.NAVARATRI + day, "Navaratri day " + (day + 1));
         }
         render(2);
-        clickLabel("Navaratri · Nine days");
+        View themePage = (View) get(activity, "root");
+        clickLabel(hasLabel(themePage, "Navaratri · Nine days ✓") ? "Navaratri · Nine days ✓" : "Navaratri · Nine days");
         var picker = (android.app.Dialog) get(activity, "glassDialog");
         for (int day = 0; day < 9; day++) {
             String name = (day + 1) + " · " + NewFestival.art(NewFestival.NAVARATRI + day).name();
@@ -541,7 +549,198 @@ public final class PixelQaInstrumentation extends Instrumentation {
             expect(hasLabel(menu, name) || hasLabel(menu, name + " ✓"), "Missing Navaratri picker day " + (day + 1));
         }
         picker.dismiss();
+        for (int month = 1; month <= 12; month++) {
+            int season = SeasonalThemes.current(LocalDate.of(2027, month, 1), 0);
+            expect(SeasonalThemes.includes(season), "Missing India season");
+        }
+        expect(SeasonalThemes.current(LocalDate.of(2027, 1, 1), 1) == SeasonalThemes.WINTER, "Northern winter");
+        expect(SeasonalThemes.current(LocalDate.of(2027, 1, 1), 2) == SeasonalThemes.SUMMER, "Southern summer");
+        var automatic = context.getSharedPreferences("seasonal_calendar_qa", Context.MODE_PRIVATE);
+        try {
+            automatic.edit().putBoolean("autoSeason", true).putBoolean("autoFestival", true)
+                .putInt("seasonRegion", 0).putInt("scene", 1).commit();
+            expect(FestivalReceiver.scene(automatic, LocalDate.of(2027, 12, 25)) == FestivalCalendar.CHRISTMAS,
+                "Festival did not take priority over season");
+            expect(FestivalReceiver.scene(automatic, LocalDate.of(2027, 12, 26)) == SeasonalThemes.DEW,
+                "Season did not resume after festival");
+            automatic.edit().putString("festivalOverrideDay", "2027-12-25").commit();
+            expect(FestivalReceiver.scene(automatic, LocalDate.of(2027, 12, 25)) == 1,
+                "Manual override did not take priority");
+            var restored = context.getSharedPreferences("seasonal_calendar_qa", Context.MODE_PRIVATE);
+            expect(restored.getBoolean("autoSeason", false), "Seasonal setting did not persist");
+        } finally { automatic.edit().clear().commit(); }
         report.append("Festival dates, automatic mode and manual override.\n");
+    }
+
+    private void exerciseSchedulePicker() {
+        var scheduled = new java.util.concurrent.atomic.AtomicLong();
+        invoke("showSchedulePicker", new Class<?>[]{java.util.function.LongConsumer.class},
+            (java.util.function.LongConsumer) scheduled::set);
+        var dialog = (android.app.Dialog) get(activity, "glassDialog");
+        try {
+            View root = dialog.getWindow().getDecorView();
+            View next = findDescription(root, "Next month");
+            expect(next != null && next.performClick(), "Next month control could not be used");
+            var nextMonth = java.time.LocalDate.now().plusMonths(1).withDayOfMonth(1);
+            String dateDescription = nextMonth.format(java.time.format.DateTimeFormatter
+                .ofLocalizedDate(java.time.format.FormatStyle.FULL));
+            View date = findDescription(root, dateDescription);
+            expect(date != null && date.performClick(), "Future date was not available in the calendar");
+            var hours = (EditText) findDescription(root, "Hour");
+            var minutes = (EditText) findDescription(root, "Minute");
+            expect(hours != null && minutes != null, "Time fields were not visible");
+            hours.setText("99");
+            clickDialogLabel("Schedule message");
+            expect(hours.getError() != null && scheduled.get() == 0, "An invalid hour was accepted");
+            hours.setText("09");
+            minutes.setText("15");
+            clickDialogLabel("Schedule message");
+            var chosen = java.time.Instant.ofEpochMilli(scheduled.get()).atZone(java.time.ZoneId.systemDefault());
+            expect(chosen.toLocalDate().equals(nextMonth) && chosen.getHour() % 12 == 9 && chosen.getMinute() == 15,
+                "Schedule picker returned the wrong date or time");
+        } finally {
+            dialog.dismiss();
+        }
+        report.append("Schedule sheet: month navigation, date selection, time validation and confirmation.\n");
+    }
+
+    private void exerciseLargeSelection() {
+        Object saved = get(activity, "conversations");
+        int oldFilter = (int) get(activity, "filter");
+        try {
+            JSONArray threads = new JSONArray();
+            for (int index = 0; index < 120; index++) {
+                threads.put(chat("Selection fixture " + index, "Message", "SMS", "Personal", false));
+            }
+            set(activity, "conversations", threads);
+            set(activity, "filter", 2);
+            render(0);
+            layoutSelectionRoot();
+            var scroll = selectionScroll();
+            scroll.scrollTo(0, 2300);
+            int expected = scroll.getScrollY();
+            expect(expected == 2300, "Large inbox did not scroll");
+            invoke("selectThread", new Class<?>[]{int.class}, 40);
+            layoutSelectionRoot();
+            expect(selectionScroll().getScrollY() == expected, "Long press changed inbox scroll");
+            for (int index = 41; index < 65; index++) invoke("selectThread", new Class<?>[]{int.class}, index);
+            for (int index = 48; index < 55; index++) invoke("selectThread", new Class<?>[]{int.class}, index);
+            expect(selectionScroll().getScrollY() == expected, "Rapid selection changed inbox scroll");
+            expect(((java.util.Set<?>) get(activity, "selectedThreads")).size() == 18, "Selection count changed offscreen");
+            invoke("back");
+            layoutSelectionRoot();
+            expect(selectionScroll().getScrollY() == expected && (int) get(activity, "filter") == 2,
+                "Back did not preserve category and scroll");
+            invoke("inboxOptions");
+            View menu = ((android.app.Dialog) get(activity, "glassDialog")).getWindow().getDecorView();
+            for (String option : new String[]{"Mark all as read", "Select conversations", "Archived", "Spam & blocked",
+                    "Scheduled messages", "Recently deleted"}) expect(hasLabel(menu, option), "Missing inbox action " + option);
+            clickDialogLabel("Select conversations");
+            layoutSelectionRoot();
+            expect(selectionScroll().getScrollY() == expected && hasLabel((View) get(activity, "root"), "0 selected"),
+                "Select conversations lost inbox position");
+            invoke("back");
+        } finally {
+            set(activity, "conversations", saved);
+            set(activity, "filter", oldFilter);
+            render(0);
+        }
+        report.append("120 conversations: rapid selection, offscreen selections, scroll position, category and Back.\n");
+    }
+
+    private void exerciseInboxOptions() {
+        Object saved = get(activity, "conversations");
+        int filter = (int) get(activity, "filter");
+        String blockedSender = "+12025550197";
+        try {
+            JSONObject unread = chat("Unread fixture", "Hello", "SMS", "Personal", false).put("unread", 2);
+            JSONObject archived = chat("Archived fixture", "Kept", "SMS", "Personal", false)
+                .put("archived", true).put("unread", 1);
+            JSONObject blocked = chat("Blocked fixture", "Silenced", "SMS", "Personal", false)
+                .put("number", blockedSender);
+            BlockedSenders.set(context, blockedSender, true);
+            set(activity, "conversations", new JSONArray().put(unread).put(archived).put(blocked));
+            set(activity, "filter", 0);
+            render(0);
+            View root = (View) get(activity, "root");
+            expect(!hasLabel(root, "Archived fixture") && !hasLabel(root, "Blocked fixture"), "Hidden thread leaked into Inbox");
+            invoke("inboxOptions");
+            clickDialogLabel("Mark all as read");
+            clickDialogLabel("Cancel");
+            expect(unread.optInt("unread") == 2, "Cancel changed read state");
+            invoke("inboxOptions");
+            clickDialogLabel("Mark all as read");
+            clickDialogLabel("Mark as read");
+            expect(unread.optInt("unread") == 0 && archived.optInt("unread") == 1, "Mark all as read changed wrong threads");
+            for (String[] pair : new String[][]{{"Archived", "Archived fixture"}, {"Spam & blocked", "Blocked fixture"},
+                    {"Scheduled messages", "Scheduled SMS"}, {"Recently deleted", "Recently deleted"}}) {
+                invoke("inboxOptions");
+                clickDialogLabel(pair[0]);
+                var dialog = (android.app.Dialog) get(activity, "glassDialog");
+                expect(dialog.isShowing() && hasLabel(dialog.getWindow().getDecorView(), pair[1]), "Inbox option failed: " + pair[0]);
+                dialog.dismiss();
+            }
+        } catch (org.json.JSONException error) {
+            throw new AssertionError(error);
+        } finally {
+            BlockedSenders.set(context, blockedSender, false);
+            set(activity, "conversations", saved);
+            set(activity, "filter", filter);
+            render(0);
+        }
+        report.append("All six inbox actions, mark-read confirmation, archive and blocked inbox isolation.\n");
+    }
+
+    private void exerciseSpamDetection() {
+        String sender = "+12025550182";
+        String scam = "Final warning: your account will be suspended. Verify your bank immediately: https://example.invalid";
+        expect(SpamDetection.matches(scam), "Likely phishing was missed");
+        expect(!SpamDetection.matches("Today only: see https://example.invalid"), "Ordinary promotion was flagged");
+        expect(!SpamDetection.matches(scam + " Your OTP is 483921"), "An OTP was flagged as spam");
+        Object saved = get(activity, "conversations");
+        int filter = (int) get(activity, "filter");
+        boolean wasEnabled = prefs.getBoolean(SpamDetection.ENABLED, false);
+        try {
+            JSONObject chat = chat(sender, scam, "SMS", "Personal", false)
+                .put("device", true).put("threadKey", "qa-spam-thread").put("number", sender).put("rawAddress", sender);
+            set(activity, "conversations", new JSONArray().put(chat));
+            set(activity, "filter", 0);
+            prefs.edit().putBoolean(SpamDetection.ENABLED, false).apply();
+            render(0);
+            expect(hasLabel((View) get(activity, "root"), sender), "Opt-out hid a sender");
+            if (context.checkSelfPermission(android.Manifest.permission.READ_CONTACTS)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+            invoke("inboxOptions");
+            clickDialogLabel("Spam & blocked");
+            clickDialogLabel("Automatic spam detection");
+            expect(!hasLabel((View) get(activity, "root"), sender), "Suspected spam remained in Inbox");
+            expect(hasLabel(dialogContent(), sender), "Suspected spam did not reach Spam & blocked");
+            clickDialogLabel(sender);
+            invoke("conversationOptions", new Class<?>[]{JSONObject.class}, chat);
+            clickDialogLabel("Not spam");
+            expect(hasLabel((View) get(activity, "root"), sender), "Not spam did not restore the sender");
+            report.append("Opt-in spam detection, scam classification, OTP exemption and Not spam restoration.\n");
+        } catch (org.json.JSONException error) {
+            throw new AssertionError(error);
+        } finally {
+            context.getSharedPreferences("trusted_sms", Context.MODE_PRIVATE).edit()
+                .remove(BlockedSenders.key(sender)).apply();
+            prefs.edit().putBoolean(SpamDetection.ENABLED, wasEnabled).apply();
+            set(activity, "conversations", saved);
+            set(activity, "filter", filter);
+            render(0);
+        }
+    }
+
+    private android.widget.ScrollView selectionScroll() {
+        return (android.widget.ScrollView) ((View) get(activity, "threadList")).getParent();
+    }
+
+    private void layoutSelectionRoot() {
+        View root = (View) get(activity, "root");
+        root.measure(View.MeasureSpec.makeMeasureSpec(780, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(1500, View.MeasureSpec.EXACTLY));
+        root.layout(0, 0, 780, 1500);
     }
 
     private void exerciseFilters() {
@@ -828,10 +1027,13 @@ public final class PixelQaInstrumentation extends Instrumentation {
             clickDialogLabel(appearances[i]);
             expect(prefs.getInt("mode", -1) == i, "Appearance " + appearances[i]);
         }
-        for (String font : new String[]{"System", "Serif", "Mono"}) {
+        for (String font : new String[]{"Atkinson Hyperlegible Next", "Lexend", "Noto Sans Telugu", "System", "Serif", "Mono"}) {
             clickLabel("Fonts");
             clickDialogLabel(font);
             expect(prefs.getString("font", "").equals(font), "Font " + font);
+            if (!java.util.List.of("System", "Serif", "Mono").contains(font)) {
+                expect(get(activity, "face") != android.graphics.Typeface.DEFAULT, "Bundled font failed to load: " + font);
+            }
         }
         if (context.getSystemService(android.app.KeyguardManager.class).isDeviceSecure()) {
             clickLabel("App lock");
@@ -845,18 +1047,39 @@ public final class PixelQaInstrumentation extends Instrumentation {
             expect(!prefs.getBoolean("lock", true), "App lock setting did not turn off");
             report.append("App lock on/off and locked state; credential entry excluded.\n");
         }
+        prefs.edit().putString("font", "Noto Sans Telugu").apply();
+        int savedChat = (int) get(activity, "selectedChat");
+        try {
+            set(activity, "selectedChat", 0);
+            invoke("render");
+            View root = (View) get(activity, "root");
+            EditText composer = root.findViewById(android.R.id.edit);
+            expect(composer != null && composer.getTypeface() == get(activity, "face"), "Composer dropped the Telugu typeface");
+            composer.setText("నమస్తే తెలుగు");
+            expect("నమస్తే తెలుగు".contentEquals(composer.getText()) && composer.getPaint().hasGlyph("త"),
+                "Telugu text did not render in the composer");
+        } finally {
+            set(activity, "selectedChat", savedChat);
+            set(activity, "draftText", "");
+            prefs.edit().putString("font", "System").apply();
+        }
         render(2);
-        clickLabel("Automatic festivals");
+        clickLabel("Automatic Themes");
+        clickDialogLabel("Automatic festivals");
         expect(prefs.getBoolean("autoFestival", false), "Automatic festivals did not turn on");
-        clickLabel("Automatic festivals");
+        clickDialogLabel("Automatic festivals");
         expect(!prefs.getBoolean("autoFestival", true), "Automatic festivals did not turn off");
-        for (String palette : (String[]) get(null, "PALETTES")) clickLabel(palette);
+        ((android.app.Dialog) get(activity, "glassDialog")).dismiss();
+        for (String palette : (String[]) get(null, "PALETTES")) {
+            clickLabel("Colors");
+            clickDialogLabel(palette);
+        }
         expect(prefs.getInt("palette", -1) == 9, "Palette selection");
         clickLabel("Material You");
         boolean dynamic = prefs.getBoolean("dynamic", false);
         clickLabel("Material You");
         expect(prefs.getBoolean("dynamic", false) != dynamic, "Material You toggle");
-        report.append("Six settings on/off, four appearances, three built-in fonts, ten palettes and Material You.\n");
+        report.append("Six settings on/off, four appearances, six built-in font choices, ten palettes and Material You.\n");
     }
 
     private void exerciseFileImports() {
@@ -1085,9 +1308,14 @@ public final class PixelQaInstrumentation extends Instrumentation {
         for (Notification.Action action : normal.actions) {
             if ("Mark as read".contentEquals(action.title)) action.actionIntent.send();
         }
-        SystemClock.sleep(350);
-        boolean present = java.util.Arrays.stream(context.getSystemService(NotificationManager.class).getActiveNotifications())
-            .anyMatch(item -> FIXTURE_SENDER.equals(item.getTag()));
+        var notifications = context.getSystemService(NotificationManager.class);
+        long dismissDeadline = SystemClock.uptimeMillis() + 4_000;
+        boolean present;
+        do {
+            present = java.util.Arrays.stream(notifications.getActiveNotifications())
+                .anyMatch(item -> FIXTURE_SENDER.equals(item.getTag()));
+            if (present) SystemClock.sleep(80);
+        } while (present && SystemClock.uptimeMillis() < dismissDeadline);
         expect(!present, "Mark as read did not dismiss the notification");
         report.append("SMS notification fixture, OTP copy and privacy, Reply action and Mark as read.\n");
     }
@@ -1182,7 +1410,7 @@ public final class PixelQaInstrumentation extends Instrumentation {
 
     private void restorePreferences() {
         var editor = prefs.edit();
-        for (String key : new String[]{"lock", "lockBiometric", "autoFestival", "otpCleanup", "animation", "liquidGlassDock",
+        for (String key : new String[]{"lock", "lockBiometric", "autoSeason", "seasonRegion", "autoFestival", SpamDetection.ENABLED, "otpCleanup", "animation", "liquidGlassDock",
             "scene", "iconOverride", "fullBackground", "haptics", "secure", "mode", "font", "accent", "palette",
             "dynamic", "festivalOverrideDay", "deviceSmsState", "smsSetupSeen", "conversations"}) {
             Object value = baseline.get(key);

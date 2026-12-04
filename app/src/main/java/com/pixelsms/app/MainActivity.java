@@ -63,12 +63,14 @@ public final class MainActivity extends Activity {
         R.drawable.art_kanuma, R.drawable.art_sakura, R.drawable.collection_diwali, R.drawable.collection_harvest,
         R.drawable.collection_kanuma, R.drawable.collection_kites, R.drawable.collection_christmas,
         R.drawable.collection_sakura, R.drawable.collection_holi, R.drawable.logo_halloween,
-        R.drawable.festival_holi, R.drawable.festival_ugadi, R.drawable.festival_ganesh, R.drawable.festival_onam, R.drawable.festival_shailaputri, R.drawable.festival_brahmacharini, R.drawable.festival_chandraghanta, R.drawable.festival_kushmanda, R.drawable.festival_skandamata, R.drawable.festival_katyayani, R.drawable.festival_kalaratri, R.drawable.festival_mahagauri, R.drawable.festival_siddhidatri };
+        R.drawable.festival_holi, R.drawable.festival_ugadi, R.drawable.festival_ganesh, R.drawable.festival_onam, R.drawable.festival_shailaputri, R.drawable.festival_brahmacharini, R.drawable.festival_chandraghanta, R.drawable.festival_kushmanda, R.drawable.festival_skandamata, R.drawable.festival_katyayani, R.drawable.festival_kalaratri, R.drawable.festival_mahagauri, R.drawable.festival_siddhidatri,
+        R.drawable.season_spring, R.drawable.season_summer, R.drawable.season_monsoon, R.drawable.season_autumn, R.drawable.season_dew, R.drawable.season_winter };
     private static final String[] ICON_NAMES = {"Pixel", "Midnight", "Diwali", "Christmas", "Sankranthi",
         "Opal", "Bhogi", "Kanuma", "Cherry Blossom", "Diwali · Diyas", "Sankranthi · Harvest pot",
         "Kanuma · Cattle", "Sankranthi · Kite and drum", "Christmas · Snowman",
         "Cherry Blossom · Sakura", "Holi · Collection", "Halloween",
-        "Holi", "Ugadi", "Ganesh Chaturthi", "Onam", "Shailaputri", "Brahmacharini", "Chandraghanta", "Kushmanda", "Skandamata", "Katyayani", "Kalaratri", "Mahagauri", "Siddhidatri" };
+        "Holi", "Ugadi", "Ganesh Chaturthi", "Onam", "Shailaputri", "Brahmacharini", "Chandraghanta", "Kushmanda", "Skandamata", "Katyayani", "Kalaratri", "Mahagauri", "Siddhidatri",
+        "Spring Bloom", "Summer Breeze", "Monsoon Mist", "Autumn Leaves", "Morning Dew", "Winter Frost" };
     private static final String[] FESTIVAL_MARKS = {"🪔", "✦", "🪁", "✦", "✿", "🎃"};
     private static final String[] TABS = {"Messages", "People", "Themes", "Settings"};
     private static final String[] SYMBOLS = {"chat", "people", "grid", "settings"};
@@ -89,7 +91,8 @@ public final class MainActivity extends Activity {
     private int tab, previousTab = -1, selectedChat = -1, filter, scene, festival;
     private static final long DAY = 86_400_000L;
     private final java.util.Set<Integer> selectedThreads = new java.util.LinkedHashSet<>();
-    private boolean searching, openingConversation;
+    private boolean searching, openingConversation, selecting;
+    private TextView selectionCountLabel;
     private String attachment = "";
     private static final String READ_SMS = android.Manifest.permission.READ_SMS;
     private final java.util.concurrent.ExecutorService smsWorker = java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -148,6 +151,16 @@ public final class MainActivity extends Activity {
     private View unlockRetry;
     private Runnable updateWallpaperMode;
     private String query = "";
+    private record BuiltInFont(String name, String file, String notice, String description) {}
+    private static final BuiltInFont[] BUILT_IN_FONTS = {
+        new BuiltInFont("Atkinson Hyperlegible Next", "AtkinsonHyperlegibleNext[wght].ttf",
+            "AtkinsonHyperlegibleNext-OFL.txt", "Clearer letter shapes"),
+        new BuiltInFont("Lexend", "Lexend[wght].ttf", "Lexend-OFL.txt", "Spacious lettering"),
+        new BuiltInFont("Noto Sans Telugu", "NotoSansTelugu[wdth,wght].ttf",
+            "NotoSansTelugu-OFL.txt", "Telugu preview · తెలుగు")
+    };
+    private final android.util.ArrayMap<String, Typeface> bundledFaces = new android.util.ArrayMap<>();
+
     private Typeface face = Typeface.DEFAULT;
 
     @Override public void onCreate(Bundle state) {
@@ -678,7 +691,7 @@ public final class MainActivity extends Activity {
             prefs.getLong(SmsNotifications.readKey(chat.optString("threadKey")), 0));
         JSONObject removedMessages = flags == null ? null : flags.optJSONObject("messages");
         if (flags != null) {
-            for (String field : new String[]{"pinned", "favorite", "deletedAt", "wallpaper", "photo", "subscription"}) {
+            for (String field : new String[]{"pinned", "favorite", "deletedAt", "wallpaper", "photo", "subscription", "archived"}) {
                 if (flags.has(field)) put(chat, field, flags.opt(field));
             }
         }
@@ -861,7 +874,8 @@ public final class MainActivity extends Activity {
         cleanUp(false);
         if (!openNotifiedConversation() && !picking) {
             if (selectedChat < 0) {
-                if (opened != null || selectionCount != selectedThreads.size()) render();
+                if (opened != null) render();
+                else if (selectionCount != selectedThreads.size()) renderKeepingThreadScroll();
                 else refreshThreadList(firstLoad);
             }
             else if (opened != null && updatedOpenThread(opened, conversations.optJSONObject(selectedChat))) {
@@ -899,15 +913,15 @@ public final class MainActivity extends Activity {
             (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES);
         scene = FestivalReceiver.scene(prefs, java.time.LocalDate.now());
-        festival = scene >= 3 ? scene - 3 : -1;
+        festival = scene >= 3 && scene < SeasonalThemes.FIRST ? scene - 3 : -1;
         accent = color(prefs.getString("accent", COLORS[prefs.getInt("palette", 0)]));
         if (prefs.getBoolean("dynamic", false) && android.os.Build.VERSION.SDK_INT >= 31) {
             accent = getColor(dark ? android.R.color.system_accent1_200 : android.R.color.system_accent1_700);
         }
-        if (festival >= 0) accent = color(NewFestival.includes(scene) ? NewFestival.art(scene).accent() : THEME_ACCENTS[scene]);
-        background = mode == 3 ? Color.BLACK : mix(dark ? color("#110D19") : color((NewFestival.includes(scene) ? NewFestival.art(scene).paper() : LIGHT_PAPERS[scene])), accent, dark ? .10f : .055f);
+        if (festival >= 0 || SeasonalThemes.hasArt(scene)) accent = color(NewFestival.customArt(scene) ? NewFestival.art(scene).accent() : THEME_ACCENTS[scene]);
+        background = mode == 3 ? Color.BLACK : mix(dark ? color("#110D19") : color((NewFestival.customArt(scene) ? NewFestival.art(scene).paper() : LIGHT_PAPERS[scene])), accent, dark ? .10f : .055f);
         panel = mix(mode == 3 ? color("#101014") : background, accent, dark ? .16f : .11f);
-        ink = color(dark ? "#FAF3FF" : (NewFestival.includes(scene) ? NewFestival.art(scene).ink() : LIGHT_INKS[scene]));
+        ink = color(dark ? "#FAF3FF" : (NewFestival.customArt(scene) ? NewFestival.art(scene).ink() : LIGHT_INKS[scene]));
         muted = dark ? color("#C0AECF") : mix(ink, background, .34f);
         bright = mix(accent, Color.WHITE, dark ? .42f : .38f);
         face = Typeface.DEFAULT;
@@ -915,6 +929,12 @@ public final class MainActivity extends Activity {
         String fontChoice = prefs.getString("font", "System");
         if (fontChoice.equals("Serif")) face = Typeface.SERIF;
         if (fontChoice.equals("Mono")) face = Typeface.MONOSPACE;
+        for (BuiltInFont option : BUILT_IN_FONTS) {
+            if (option.name().equals(fontChoice)) {
+                face = bundledFace(option);
+                break;
+            }
+        }
         if (fontChoice.equals("Custom") && font.isFile()) {
             try { face = Typeface.createFromFile(font); } catch (RuntimeException ignored) { }
         }
@@ -941,6 +961,7 @@ public final class MainActivity extends Activity {
         updateWallpaperMode = null;
         inboxDockContent = null;
         threadList = null;
+        selectionCountLabel = null;
         if (idleAnimationPage != null) idleAnimationPage.removeCallbacks(cacheIdleAnimationPage);
         idleAnimationPage = null;
         conversationBubbles = null;
@@ -973,7 +994,7 @@ public final class MainActivity extends Activity {
                 boolean full = prefs.getBoolean("fullBackground", true);
                 root.setClipToPadding(!full);
                 tint.setBackground(full ? screenWallpaperTint() :
-                    wallpaperFade(dark && NewFestival.includes(scene)
+                    wallpaperFade(dark && NewFestival.customArt(scene)
                         ? new int[]{255, 253, 233, 158, 164, 225, 255}
                         : !dark && usesDarkFestivalPhoto(scene) ? new int[]{255, 250, 230, 174, 174, 220, 255}
                         : new int[]{255, 250, 208, 63, 98, 208, 255},
@@ -1074,9 +1095,10 @@ public final class MainActivity extends Activity {
         header.setPadding(dp(16), 0, dp(14), 0);
         page.addView(header, new LinearLayout.LayoutParams(-1, dp(68)));
         EditText searchField = null;
-        if (!selectedThreads.isEmpty()) {
-            header.addView(iconButton("close", "Clear selection", () -> { selectedThreads.clear(); render(); }));
-            header.addView(label(selectedThreads.size() + " selected", 20, ink, true), new LinearLayout.LayoutParams(0, -2, 1));
+        if (selectionActive()) {
+            header.addView(iconButton("close", "Clear selection", () -> { exitSelection(); }));
+            selectionCountLabel = label(selectedThreads.size() + " selected", 20, ink, true);
+            header.addView(selectionCountLabel, new LinearLayout.LayoutParams(0, -2, 1));
             header.addView(iconButton("more", "Selected conversation actions", this::selectionActions));
         } else if (searching) {
             header.addView(iconButton("back", "Close search", this::closeSearch));
@@ -1099,7 +1121,7 @@ public final class MainActivity extends Activity {
             LinearLayout title = column();
             title.setPadding(dp(10), 0, 0, 0);
             title.addView(inboxTitle());
-            if (festival >= 0) title.addView(label(festivalName(scene), 11, muted, false));
+            if (festival >= 0 || SeasonalThemes.hasArt(scene)) title.addView(label(festivalName(scene), 11, muted, false));
             header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
             header.addView(iconButton("search", "Search messages", this::startSearch));
             header.addView(iconButton("more", "Inbox options", this::inboxOptions));
@@ -1119,10 +1141,10 @@ public final class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
         FrameLayout.LayoutParams inboxViewport = new FrameLayout.LayoutParams(-1, -1);
-        if ((!searching || !selectedThreads.isEmpty()) && !glassDockEnabled()) inboxViewport.bottomMargin = dp(81);
+        if ((!searching || selectionActive()) && !glassDockEnabled()) inboxViewport.bottomMargin = dp(81);
         feed.addView(scroll, inboxViewport);
         LinearLayout list = column();
-        list.setPadding(dp(17), dp(4), dp(17), dp(searching && selectedThreads.isEmpty() ? 12 :
+        list.setPadding(dp(17), dp(4), dp(17), dp(searching && !selectionActive() ? 12 :
             glassDockEnabled() ? 150 : 69));
         scroll.addView(list);
         threadList = list;
@@ -1155,7 +1177,7 @@ public final class MainActivity extends Activity {
                 scroll.scrollTo(0, 0);
             });
             searchField.setId(android.R.id.input);
-        } else if (selectedThreads.isEmpty()) {
+        } else if (!selectionActive()) {
             View compose = festivalButton("compose", "New conversation", true, this::compose);
             FrameLayout.LayoutParams placement = new FrameLayout.LayoutParams(dp(62), dp(62), Gravity.BOTTOM | Gravity.END);
             placement.setMargins(0, 0, dp(19), dp(festivalDockHasBottomLane() ? 109 : 89));
@@ -1224,17 +1246,101 @@ public final class MainActivity extends Activity {
     }
 
     private void inboxOptions() {
-        String[] options = {"Search messages", "Filter conversations", "New conversation", "Themes", "Settings", "Recently deleted"};
-        menu("Inbox options", options, -1, choice -> {
-            switch (choice) {
-                case 0 -> startSearch();
-                case 1 -> choose("Filter conversations", FILTERS, filter, value -> { filter = value; render(); });
-                case 2 -> compose();
-                case 3 -> navigate(2);
-                case 4 -> navigate(3);
-                case 5 -> recentlyDeleted();
-            }
+        LinearLayout content = sheet("Inbox options");
+        actionTile(content, "Mark all as read", null, this::confirmMarkInboxRead);
+        actionTile(content, "Select conversations", null, () -> {
+            glassDialog.dismiss();
+            selecting = true;
+            renderKeepingThreadScroll();
         });
+        actionTile(content, "Archived", null, () -> openOrganizedInbox(false));
+        actionTile(content, "Spam & blocked", null, () -> openOrganizedInbox(true));
+        actionTile(content, "Scheduled messages", null, () -> {
+            glassDialog.dismiss();
+            scheduledMessages();
+        });
+        actionTile(content, "Recently deleted", null, () -> {
+            glassDialog.dismiss();
+            recentlyDeleted();
+        });
+        showSheet(content);
+    }
+
+    private void confirmMarkInboxRead() {
+        glassDialog.dismiss();
+        LinearLayout content = sheet("Mark all as read?");
+        section(content, "Mark all conversations in the inbox as read.");
+        actionTile(content, "Cancel", null, () -> glassDialog.dismiss());
+        actionTile(content, "Mark as read", null, () -> {
+            glassDialog.dismiss();
+            for (int i = 0; i < conversations.length(); i++) {
+                JSONObject chat = conversations.optJSONObject(i);
+                if (!hiddenFromInbox(chat) && chat.optInt("unread") > 0) markRead(chat);
+            }
+            save();
+            refreshThreadList(false);
+        });
+        showSheet(content);
+    }
+
+    private static String senderOf(JSONObject chat) {
+        return chat.optString("rawAddress", chat.optString("number"));
+    }
+
+    private boolean isBlocked(JSONObject chat) {
+        return BlockedSenders.contains(this, senderOf(chat));
+    }
+
+    private boolean hiddenFromInbox(JSONObject chat) {
+        return deleted(chat) || chat.optBoolean("archived") || isBlocked(chat) || isSuspectedSpam(chat);
+    }
+
+    private boolean isSuspectedSpam(JSONObject chat) {
+        String sender = senderOf(chat);
+        if (!deviceChat(chat) || !SpamDetection.available(this, sender) ||
+            !sender.equals(chat.optString("name"))) return false;
+        JSONArray messages = chat.optJSONArray("messages");
+        JSONObject newest = null;
+        for (int i = messages.length() - 1; i >= 0; i--) {
+            JSONObject item = messages.optJSONObject(i);
+            if (item.optBoolean("outgoing")) return false;
+            if (newest == null && !deleted(item)) newest = item;
+        }
+        return newest != null && !newest.has("mmsId") && SpamDetection.matches(newest.optString("body"));
+    }
+
+    private void openOrganizedInbox(boolean spam) {
+        glassDialog.dismiss();
+        LinearLayout content = sheet(spam ? "Spam & blocked" : "Archived");
+        if (spam) actionTile(content, "Automatic spam detection", enabled(SpamDetection.ENABLED, false), () -> {
+            prefs.edit().putBoolean(SpamDetection.ENABLED, !SpamDetection.enabled(this)).apply();
+            refreshThreadList(false);
+            openOrganizedInbox(true);
+        });
+        boolean found = false;
+        var displayedSenders = new java.util.HashSet<String>();
+        for (int index : orderedThreads()) {
+            JSONObject chat = conversations.optJSONObject(index);
+            boolean blocked = isBlocked(chat);
+            boolean suspected = !blocked && isSuspectedSpam(chat);
+            if (deleted(chat) || (spam ? !blocked && !suspected : !chat.optBoolean("archived") || blocked || suspected)) continue;
+            found = true;
+            if (spam) displayedSenders.add(BlockedSenders.key(senderOf(chat)));
+            actionTile(content, chat.optString("name"), suspected ? "Suspected spam · " + preview(chat) : preview(chat), () -> {
+                glassDialog.dismiss();
+                openChat(index);
+            });
+        }
+        if (spam) for (String sender : BlockedSenders.entries(this)) {
+            if (displayedSenders.contains(sender)) continue;
+            found = true;
+            actionTile(content, sender, "Unblock sender", () -> {
+                BlockedSenders.set(this, sender, false);
+                openOrganizedInbox(true);
+            });
+        }
+        if (!found) section(content, spam ? "No spam or blocked conversations" : "No archived conversations");
+        showSheet(content);
     }
 
     private GradientDrawable screenWallpaperTint() {
@@ -1242,7 +1348,11 @@ public final class MainActivity extends Activity {
             return wallpaperFade(new int[]{224, 225, 229, 218, 172, 210},
                 new float[]{0, .14f, .37f, .61f, .83f, 1});
         }
-        if (dark && NewFestival.includes(scene)) {
+        if (!dark && SeasonalThemes.includes(scene)) {
+            return wallpaperFade(new int[]{208, 226, 224, 209, 167, 202},
+                new float[]{0, .14f, .37f, .61f, .83f, 1});
+        }
+        if (dark && NewFestival.customArt(scene)) {
             boolean amoled = background == Color.BLACK;
             return wallpaperFade(amoled ? new int[]{230, 230, 229, 215, 181, 209} :
                 new int[]{219, 222, 220, 199, 158, 196}, new float[]{0, .14f, .37f, .61f, .83f, 1});
@@ -1268,7 +1378,7 @@ public final class MainActivity extends Activity {
         return fade;
     }
 
-    private record InboxRow(int index, String name, String snippet, String time, int unread,
+    private record InboxRow(int index, Object stableKey, String name, String snippet, String time, int unread,
                             boolean pinned, boolean favorite, boolean selected) {}
 
     private void refreshThreadList(boolean firstLoad) {
@@ -1296,7 +1406,7 @@ public final class MainActivity extends Activity {
         String[] terms = search.isEmpty() ? new String[0] : search.split("\\s+");
         for (int index : orderedThreads()) {
             JSONObject chat = conversations.optJSONObject(index);
-            if (deleted(chat) || (people ? phoneNumber(chat.optString("number")).isEmpty() : !inCategory(chat))) continue;
+            if (hiddenFromInbox(chat) || (people ? phoneNumber(chat.optString("number")).isEmpty() : !inCategory(chat))) continue;
             String snippet = preview(chat);
             if (terms.length > 0) {
                 String name = chat.optString("name").toLowerCase(Locale.ROOT);
@@ -1321,7 +1431,7 @@ public final class MainActivity extends Activity {
                 timeFormat = android.text.format.DateFormat.getTimeFormat(this);
                 dateFormat = android.text.format.DateFormat.getDateFormat(this);
             }
-            rows.add(new InboxRow(index, chat.optString("name"), snippet, inboxTimestamp(chat, timeFormat, dateFormat, zone, today), chat.optInt("unread"),
+            rows.add(new InboxRow(index, deviceChat(chat) ? "carrier:" + chat.optString("threadKey") : chat, chat.optString("name"), snippet, inboxTimestamp(chat, timeFormat, dateFormat, zone, today), chat.optInt("unread"),
                 chat.optBoolean("pinned"), chat.optBoolean("favorite"), selectedThreads.contains(index)));
         }
         boolean showPermission = !searching && !people && checkSelfPermission(READ_SMS) != PackageManager.PERMISSION_GRANTED;
@@ -1355,7 +1465,7 @@ public final class MainActivity extends Activity {
             actionTile(list, "Show phone SMS", "Allow read access to your SMS history",
                 () -> requestPermissions(new String[]{READ_SMS}, SMS_PERMISSION));
         }
-        if (searching && selectedThreads.isEmpty()) {
+        if (searching && !selectionActive()) {
             LinearLayout contacts = column();
             list.addView(contacts, 0);
             findRecipients(contacts, query, false, !rows.isEmpty() || inboxState == InboxState.LOADING);
@@ -1473,7 +1583,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(-1, dp(63));
         list.addView(line, placement);
         click(line, () -> {
-            if (selectedThreads.isEmpty()) openChat(index);
+            if (!selectionActive()) openChat(index);
             else selectThread(index);
         });
         if (tab == 0 || tab == 1) line.setOnLongClickListener(view -> {
@@ -1533,14 +1643,14 @@ public final class MainActivity extends Activity {
         }
         avatar.setGravity(Gravity.CENTER);
         int identity = color(COLORS[(index * 3 + 1) % COLORS.length]);
-        int tint = festival >= 0 ? mix(identity, accent, .45f) : identity;
+        int tint = festival >= 0 || SeasonalThemes.hasArt(scene) ? mix(identity, accent, .45f) : identity;
         avatar.setBackground(gradient(mix(tint, Color.BLACK, 0.12f), mix(tint, color("#250C47"), 0.64f), 50));
         avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         return avatar;
     }
 
     private boolean festivalDockHasBottomLane() {
-        return scene == NewFestival.ONAM || scene == NewFestival.GANESH || scene >= NewFestival.NAVARATRI;
+        return scene == NewFestival.ONAM || scene == NewFestival.GANESH || (scene >= NewFestival.NAVARATRI && NewFestival.includes(scene));
     }
 
     private void dock() {
@@ -1655,18 +1765,20 @@ public final class MainActivity extends Activity {
         if (tab == destination) return;
         hideKeyboard();
         selectedThreads.clear();
+        selecting = false;
         previousTab = tab;
         tab = destination;
         render();
     }
 
     private void people() {
-        if (selectedThreads.isEmpty()) heading("People", null);
+        if (!selectionActive()) heading("People", null);
         else {
             LinearLayout header = row();
             header.setPadding(dp(16), 0, dp(14), 0);
-            header.addView(iconButton("close", "Clear selection", () -> { selectedThreads.clear(); render(); }));
-            header.addView(label(selectedThreads.size() + " selected", 20, ink, true), new LinearLayout.LayoutParams(0, -2, 1));
+            header.addView(iconButton("close", "Clear selection", () -> { exitSelection(); }));
+            selectionCountLabel = label(selectedThreads.size() + " selected", 20, ink, true);
+            header.addView(selectionCountLabel, new LinearLayout.LayoutParams(0, -2, 1));
             header.addView(iconButton("more", "Selected conversation actions", this::selectionActions));
             page.addView(header, new LinearLayout.LayoutParams(-1, dp(68)));
         }
@@ -1678,6 +1790,7 @@ public final class MainActivity extends Activity {
         LinearLayout content = sheet("New conversation");
         EditText name = glassInput("Name or number");
         name.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_AUTO_COMPLETE);
+        name.setTypeface(face);
         content.addView(name, new LinearLayout.LayoutParams(-1, dp(50)));
         LinearLayout results = column();
         content.addView(results, new LinearLayout.LayoutParams(-1, -2));
@@ -2018,9 +2131,9 @@ public final class MainActivity extends Activity {
         View scrim = new View(this);
         scrim.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         scrim.setBackground(wallpaperFade(
-            dark && wallpaper.isEmpty() && NewFestival.includes(artwork)
+            dark && wallpaper.isEmpty() && NewFestival.customArt(artwork)
                 ? new int[]{255, 208, 172, 170, 184, 245, 255}
-                : !dark && wallpaper.isEmpty() && usesDarkFestivalPhoto(artwork)
+                : !dark && wallpaper.isEmpty() && (usesDarkFestivalPhoto(artwork) || SeasonalThemes.includes(artwork))
                     ? new int[]{255, 224, 215, 210, 173, 235, 255}
                     : dark ? new int[]{255, 125, 0, 0, 116, 242, 255} : new int[]{255, 83, 0, 0, 78, 218, 255},
             new float[]{0, .06f, .19f, .53f, .76f, .96f, 1}));
@@ -2056,6 +2169,7 @@ public final class MainActivity extends Activity {
         draft.setSingleLine(false);
         draft.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
             | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        draft.setTypeface(face);
         draft.setMaxLines(4);
         draft.setPadding(dp(15), dp(8), dp(15), dp(8));
         draft.setBackgroundTintList(null);
@@ -2131,10 +2245,10 @@ public final class MainActivity extends Activity {
     }
 
     private Landscape addLandscape(FrameLayout container, int style, boolean animate) {
-        boolean separateParticles = animate && style == FestivalCalendar.DIWALI;
+        boolean separateParticles = animate && (style == FestivalCalendar.DIWALI || SeasonalThemes.includes(style));
         if (separateParticles) {
-            Landscape staticScene = new Landscape(this, style, !dark, false, wideWindow());
-            staticScene.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+            Landscape staticScene = new Landscape(this, style, !dark, false, wideWindow(), false, background == Color.BLACK);
+            if (style == FestivalCalendar.DIWALI) staticScene.setLayerType(View.LAYER_TYPE_HARDWARE, null);
             container.addView(staticScene, new FrameLayout.LayoutParams(-1, -1));
         }
         Landscape landscape = new Landscape(this, style, !dark, animate, wideWindow(), separateParticles, background == Color.BLACK);
@@ -2349,14 +2463,63 @@ public final class MainActivity extends Activity {
         return badge;
     }
 
-    private void selectThread(int index) {
-        if (!selectedThreads.add(index)) selectedThreads.remove(index);
+    private boolean selectionActive() {
+        return selecting || !selectedThreads.isEmpty();
+    }
+
+    private void renderKeepingThreadScroll() {
+        int position = threadList != null && threadList.getParent() instanceof ScrollView old ? old.getScrollY() : 0;
         render();
+        if (position > 0 && threadList != null && threadList.getParent() instanceof ScrollView current) {
+            current.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                @Override public void onLayoutChange(View view, int l, int t, int r, int b,
+                                                     int oldL, int oldT, int oldR, int oldB) {
+                    current.removeOnLayoutChangeListener(this);
+                    current.scrollTo(0, position);
+                }
+            });
+        }
+    }
+
+    private void exitSelection() {
+        selecting = false;
+        selectedThreads.clear();
+        renderKeepingThreadScroll();
+    }
+
+    private void selectThread(int index) {
+        boolean active = selectionActive();
+        if (!selectedThreads.add(index)) selectedThreads.remove(index);
+        if (active && selectionActive() && selectionCountLabel != null) {
+            selectionCountLabel.setText(selectedThreads.size() + " selected");
+            updateSelectedRow(index);
+        } else renderKeepingThreadScroll();
+    }
+
+    private void updateSelectedRow(int index) {
+        if (threadList == null) return;
+        for (int i = 0; i < threadList.getChildCount(); i++) {
+            View child = threadList.getChildAt(i);
+            if (!(child instanceof LinearLayout line) || !(line.getTag() instanceof InboxRow item)
+                    || item.index() != index) continue;
+            boolean selected = selectedThreads.contains(index);
+            line.setBackground(selected ? glass(17, false) : null);
+            line.removeViewAt(0);
+            line.addView(selected ? selectionBadge() : avatar(item.name(), index), 0,
+                new LinearLayout.LayoutParams(dp(47), dp(47)));
+            line.setTag(new InboxRow(index, item.stableKey(), item.name(), item.snippet(), item.time(),
+                item.unread(), item.pinned(), item.favorite(), selected));
+            // The rows are current; invalidate the list snapshot for the next provider refresh.
+            threadList.setTag(null);
+            return;
+        }
     }
 
     private void selectionActions() {
+        if (selectedThreads.isEmpty()) { toast("Select a conversation first"); return; }
         LinearLayout content = sheet("Selected conversations");
         actionTile(content, "Mark as read", null, () -> applyConversationSelection(this::markRead));
+        addSelectedFlagActions(content, "archived", "Archive", "Unarchive");
         addSelectedFlagActions(content, "pinned", "Pin", "Unpin");
         addSelectedFlagActions(content, "favorite", "Add to favorites", "Remove from favorites");
         actionTile(content, "Move to recently deleted", null, () -> {
@@ -2386,10 +2549,9 @@ public final class MainActivity extends Activity {
             JSONObject chat = conversations.optJSONObject(index);
             if (chat != null && !deleted(chat)) action.accept(chat);
         }
-        selectedThreads.clear();
         save();
         glassDialog.dismiss();
-        render();
+        exitSelection();
     }
 
     private void conversationOptions(JSONObject chat) {
@@ -2398,6 +2560,30 @@ public final class MainActivity extends Activity {
             glassDialog.dismiss();
             wallpapers();
         });
+        boolean archived = chat.optBoolean("archived");
+        actionTile(content, archived ? "Unarchive" : "Archive", null,
+            () -> changeConversationFlag(chat, "archived", !archived));
+        String sender = senderOf(chat);
+        if (isSuspectedSpam(chat)) actionTile(content, "Not spam", "Trust this sender", () -> {
+            SpamDetection.trust(this, sender);
+            glassDialog.dismiss();
+            back();
+        });
+        if (!sender.isBlank()) {
+            boolean blocked = isBlocked(chat);
+            actionTile(content, blocked ? "Unblock sender" : "Block sender", null, () -> {
+                glassDialog.dismiss();
+                new android.app.AlertDialog.Builder(this).setTitle(blocked ? "Unblock sender?" : "Block sender?")
+                    .setMessage(blocked ? "New messages will appear normally." :
+                        "Messages from this sender go to Spam & blocked and won't notify you in Pixel SMS.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton(blocked ? "Unblock" : "Block", (dialog, which) -> {
+                        BlockedSenders.set(this, sender, !blocked);
+                        if (!blocked) SmsNotifications.cancel(this, sender);
+                        back();
+                    }).show();
+            });
+        }
         boolean pinned = chat.optBoolean("pinned");
         String pinAction = pinned ? "Unpin conversation" : "Pin conversation";
         actionTile(content, pinAction, null, () -> changeConversationFlag(chat, "pinned", !pinned));
@@ -2943,22 +3129,167 @@ public final class MainActivity extends Activity {
             return;
         }
         hideKeyboard();
-        var date = java.util.Calendar.getInstance();
-        var picker = new android.app.DatePickerDialog(this, (view, year, month, day) -> {
-            new android.app.TimePickerDialog(this, (clock, hour, minute) -> {
-                date.clear();
-                date.set(year, month, day, hour, minute);
-                long when = date.getTimeInMillis();
-                if (when <= System.currentTimeMillis()) { toast("Choose a time in the future"); return; }
-                int sim = chat.optInt("subscription", android.telephony.SubscriptionManager.getDefaultSmsSubscriptionId());
-                if (!ScheduledSms.add(this, number, body, sim, when)) { toast("Could not schedule SMS"); return; }
-                if (draft.getText().toString().trim().equals(body)) draft.setText("");
-                toast("SMS scheduled. Android may delay delivery.");
-            }, date.get(java.util.Calendar.HOUR_OF_DAY), date.get(java.util.Calendar.MINUTE),
-                android.text.format.DateFormat.is24HourFormat(this)).show();
-        }, date.get(java.util.Calendar.YEAR), date.get(java.util.Calendar.MONTH), date.get(java.util.Calendar.DAY_OF_MONTH));
-        picker.getDatePicker().setMinDate(System.currentTimeMillis());
-        picker.show();
+        int sim = chat.optInt("subscription", android.telephony.SubscriptionManager.getDefaultSmsSubscriptionId());
+        showSchedulePicker(when -> {
+            if (!ScheduledSms.add(this, number, body, sim, when)) { toast("Could not schedule SMS"); return; }
+            glassDialog.dismiss();
+            if (draft.getText().toString().trim().equals(body)) draft.setText("");
+            toast("SMS scheduled. Android may delay delivery.");
+        });
+    }
+
+    private void showSchedulePicker(java.util.function.LongConsumer onSchedule) {
+        var zone = java.time.ZoneId.systemDefault();
+        var today = java.time.LocalDate.now(zone);
+        var initial = java.time.LocalDateTime.now(zone).plusMinutes(5).withSecond(0).withNano(0);
+        var selected = new java.time.LocalDate[]{initial.toLocalDate()};
+        var month = new java.time.YearMonth[]{java.time.YearMonth.from(selected[0])};
+        boolean use24Hour = android.text.format.DateFormat.is24HourFormat(this);
+        var afternoon = new boolean[]{initial.getHour() >= 12};
+        LinearLayout content = sheet("Schedule SMS");
+
+        LinearLayout calendar = column();
+        calendar.setPadding(dp(8), dp(4), dp(8), dp(8));
+        calendar.setBackground(glass(22, false));
+        content.addView(calendar, new LinearLayout.LayoutParams(-1, -2));
+        drawScheduleCalendar(calendar, today, month, selected);
+
+        section(content, "Time");
+        LinearLayout time = row();
+        time.setPadding(0, 0, 0, dp(12));
+        int hour = initial.getHour();
+        EditText hours = scheduleTimeField("Hour", use24Hour ? hour : (hour + 11) % 12 + 1);
+        EditText minutes = scheduleTimeField("Minute", initial.getMinute());
+        time.addView(hours, new LinearLayout.LayoutParams(dp(60), dp(48)));
+        TextView colon = label(":", 24, ink, true);
+        colon.setGravity(Gravity.CENTER);
+        time.addView(colon, new LinearLayout.LayoutParams(dp(20), -2));
+        time.addView(minutes, new LinearLayout.LayoutParams(dp(60), dp(48)));
+        if (!use24Hour) {
+            TextView meridiem = pill(afternoon[0] ? "PM" : "AM", true);
+            meridiem.setGravity(Gravity.CENTER);
+            meridiem.setContentDescription(afternoon[0] ? "PM. Tap to switch to AM" : "AM. Tap to switch to PM");
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(60), dp(46));
+            size.leftMargin = dp(12);
+            time.addView(meridiem, size);
+            click(meridiem, () -> {
+                afternoon[0] = !afternoon[0];
+                meridiem.setText(afternoon[0] ? "PM" : "AM");
+                meridiem.setContentDescription(afternoon[0] ? "PM. Tap to switch to AM" : "AM. Tap to switch to PM");
+            });
+        }
+        content.addView(time, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView confirm = pill("Schedule message", true);
+        confirm.setGravity(Gravity.CENTER);
+        content.addView(confirm, new LinearLayout.LayoutParams(-1, dp(48)));
+        click(confirm, () -> {
+            int enteredHour = scheduleNumber(hours), enteredMinute = scheduleNumber(minutes);
+            if (enteredHour < (use24Hour ? 0 : 1) || enteredHour > (use24Hour ? 23 : 12)) {
+                hours.setError(use24Hour ? "Enter an hour from 00 to 23" : "Enter an hour from 1 to 12");
+                hours.requestFocus();
+                return;
+            }
+            if (enteredMinute < 0 || enteredMinute > 59) {
+                minutes.setError("Enter minutes from 00 to 59");
+                minutes.requestFocus();
+                return;
+            }
+            int hourOfDay = use24Hour ? enteredHour : enteredHour % 12 + (afternoon[0] ? 12 : 0);
+            var local = selected[0].atTime(hourOfDay, enteredMinute);
+            var target = local.atZone(zone);
+            if (!local.equals(target.toLocalDateTime())) { toast("That time is skipped by a clock change"); return; }
+            long when = target.toInstant().toEpochMilli();
+            if (when <= System.currentTimeMillis() && zone.getRules().getValidOffsets(local).size() > 1) {
+                when = target.withLaterOffsetAtOverlap().toInstant().toEpochMilli();
+            }
+            if (when <= System.currentTimeMillis()) { toast("Choose a time in the future"); return; }
+            onSchedule.accept(when);
+        });
+        showSheet(content);
+    }
+
+    private void drawScheduleCalendar(LinearLayout calendar, java.time.LocalDate today,
+                                      java.time.YearMonth[] month, java.time.LocalDate[] selected) {
+        calendar.removeAllViews();
+        LinearLayout monthBar = row();
+        View previous = iconButton("back", "Previous month", () -> {
+            month[0] = month[0].minusMonths(1);
+            drawScheduleCalendar(calendar, today, month, selected);
+        });
+        previous.setEnabled(month[0].isAfter(java.time.YearMonth.from(today)));
+        previous.setAlpha(previous.isEnabled() ? 1 : .38f);
+        monthBar.addView(previous);
+        TextView heading = label(month[0].format(java.time.format.DateTimeFormatter.ofPattern("MMMM yyyy")), 16, ink, true);
+        heading.setGravity(Gravity.CENTER);
+        monthBar.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        View next = iconButton("back", "Next month", () -> {
+            month[0] = month[0].plusMonths(1);
+            drawScheduleCalendar(calendar, today, month, selected);
+        });
+        next.setScaleX(-1);
+        monthBar.addView(next);
+        calendar.addView(monthBar, new LinearLayout.LayoutParams(-1, dp(45)));
+
+        Locale locale = Locale.getDefault();
+        var firstDay = java.time.temporal.WeekFields.of(locale).getFirstDayOfWeek();
+        int offset = Math.floorMod(month[0].atDay(1).getDayOfWeek().getValue() - firstDay.getValue(), 7);
+        LinearLayout weekdays = row();
+        for (int i = 0; i < 7; i++) {
+            TextView header = label(firstDay.plus(i).getDisplayName(java.time.format.TextStyle.NARROW_STANDALONE, locale),
+                11, muted, true);
+            header.setGravity(Gravity.CENTER);
+            weekdays.addView(header, new LinearLayout.LayoutParams(0, dp(23), 1));
+        }
+        calendar.addView(weekdays);
+        var dateLabel = java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.FULL);
+        int days = month[0].lengthOfMonth();
+        for (int week = 0; week < (offset + days + 6) / 7; week++) {
+            LinearLayout line = row();
+            for (int i = 0; i < 7; i++) {
+                int day = week * 7 + i - offset + 1;
+                LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, dp(38), 1);
+                size.setMargins(dp(2), dp(2), dp(2), dp(2));
+                if (day < 1 || day > days) {
+                    line.addView(new View(this), size);
+                    continue;
+                }
+                var date = month[0].atDay(day);
+                boolean active = date.equals(selected[0]);
+                TextView button = pill(String.format(locale, "%d", day), active);
+                button.setGravity(Gravity.CENTER);
+                button.setContentDescription(date.format(dateLabel));
+                button.setSelected(active);
+                if (date.isBefore(today)) {
+                    button.setEnabled(false);
+                    button.setAlpha(.35f);
+                } else click(button, () -> {
+                    selected[0] = date;
+                    drawScheduleCalendar(calendar, today, month, selected);
+                });
+                line.addView(button, size);
+            }
+            calendar.addView(line);
+        }
+    }
+
+    private EditText scheduleTimeField(String description, int value) {
+        EditText field = glassInput(description);
+        field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        field.setTypeface(face);
+        field.setGravity(Gravity.CENTER);
+        field.setPadding(0, 0, 0, 0);
+        field.setTextSize(20);
+        field.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(2)});
+        field.setContentDescription(description);
+        field.setSelectAllOnFocus(true);
+        field.setText(String.format(Locale.getDefault(), "%02d", value));
+        return field;
+    }
+
+    private static int scheduleNumber(EditText field) {
+        try { return Integer.parseInt(field.getText().toString().trim()); }
+        catch (NumberFormatException invalid) { return -1; }
     }
 
     private void scheduledMessages() {
@@ -3103,7 +3434,7 @@ public final class MainActivity extends Activity {
     }
 
     private static String festivalName(int scene) {
-        return NewFestival.includes(scene) ? NewFestival.art(scene).name() : FESTIVALS[scene - 3];
+        return NewFestival.customArt(scene) ? NewFestival.art(scene).name() : FESTIVALS[scene - 3];
     }
 
     private void themes() {
@@ -3115,19 +3446,50 @@ public final class MainActivity extends Activity {
             applyTheme(prefs.getInt("featuredScene", 1)));
         section(content, "Featured themes");
         cards(content, WALLPAPERS, 0, scene, this::applyTheme);
+        section(content, "Seasonal themes");
+        for (int start = SeasonalThemes.FIRST; start <= SeasonalThemes.WINTER; start += 3) {
+            String[] names = new String[3];
+            for (int offset = 0; offset < names.length; offset++) names[offset] = SeasonalThemes.art(start + offset).name();
+            cards(content, names, start, scene, this::applyTheme);
+        }
         section(content, "Festival themes");
         cards(content, new String[]{"Diwali", "Christmas", "Halloween"},
             new int[]{FestivalCalendar.DIWALI, FestivalCalendar.CHRISTMAS, FestivalCalendar.HALLOWEEN},
             scene, this::applyTheme);
-        section(content, "Sankranthi days");
+        cards(content, new String[]{"Holi", "Ugadi", "Ganesh Chaturthi"}, NewFestival.HOLI, scene, this::applyTheme);
+        int harvest = scene == FestivalCalendar.BHOGI || scene == FestivalCalendar.KANUMA ? scene : FestivalCalendar.SANKRANTHI;
+        int navaratri = scene >= NewFestival.NAVARATRI && NewFestival.includes(scene) ? scene : NewFestival.NAVARATRI;
+        cards(content, new String[]{"Onam", "Sankranthi days", "Navaratri · Nine days"},
+            new int[]{NewFestival.ONAM, harvest, navaratri}, scene, style -> {
+                if (style == harvest) sankranthiThemes();
+                else if (style == navaratri) navaratriThemes();
+                else applyTheme(style);
+            });
+
+        section(content, "Theme options");
+        LinearLayout options = column();
+        options.setTag(SETTINGS_GRID);
+        content.addView(options, new LinearLayout.LayoutParams(-1, -2));
+        actionTile(options, "Colors", "Palettes and custom accent", this::themeColors);
+        actionTile(options, "Material You", prefs.getBoolean("dynamic", false)
+            ? "Using your system wallpaper colors" : "Match your system wallpaper", () -> toggle("dynamic", false));
+        actionTile(options, "Automatic Themes", "Festivals, seasons, region and motion", this::automaticThemes);
+        actionTile(options, "Community theme", "Import a theme file", () -> pick(PICK_THEME, "application/json"));
+    }
+
+    private void sankranthiThemes() {
+        LinearLayout content = sheet("Sankranthi days");
         cards(content, new String[]{"Bhogi", "Sankranthi", "Kanuma"},
             new int[]{FestivalCalendar.BHOGI, FestivalCalendar.SANKRANTHI, FestivalCalendar.KANUMA},
-            scene, this::applyTheme);
-        section(content, "More festivals");
-        cards(content, new String[]{"Holi", "Ugadi"}, NewFestival.HOLI, scene, this::applyTheme);
-        cards(content, new String[]{"Ganesh Chaturthi", "Onam"}, NewFestival.GANESH, scene, this::applyTheme);
-        actionTile(content, "Navaratri · Nine days", "Choose a day", this::navaratriThemes);
-        section(content, "Color palettes");
+            scene, style -> {
+                glassDialog.dismiss();
+                applyTheme(style);
+            });
+        showSheet(content);
+    }
+
+    private void themeColors() {
+        LinearLayout content = sheet("Colors");
         for (int start = 0; start < COLORS.length; start += 5) {
             LinearLayout swatches = row();
             for (int index = start; index < start + 5; index++) {
@@ -3146,22 +3508,50 @@ public final class MainActivity extends Activity {
                 swatches.addView(choice, new LinearLayout.LayoutParams(0, dp(68), 1));
                 click(choice, () -> {
                     prefs.edit().putInt("palette", value).remove("accent").putBoolean("dynamic", false).apply();
+                    glassDialog.dismiss();
                     render();
                 });
             }
             content.addView(swatches);
         }
-        actionTile(content, "Material You", prefs.getBoolean("dynamic", false)
-            ? "Using your system wallpaper colors" : "Match your system wallpaper", () -> toggle("dynamic", false));
-        actionTile(content, "Custom accent", "Choose a hex color", this::customColor);
-        section(content, "Theme options");
-        boolean automatic = prefs.getBoolean("autoFestival", true);
-        actionTile(content, "Automatic festivals", automatic ? "On · follows the local date" : "Off · manual themes", () -> {
-            prefs.edit().putBoolean("autoFestival", !automatic).remove("festivalOverrideDay").apply();
+        actionTile(content, "Custom accent", "Choose a hex color", () -> {
+            glassDialog.dismiss();
+            customColor();
+        });
+        showSheet(content);
+    }
+
+    private void automaticThemes() {
+        LinearLayout content = sheet("Automatic Themes");
+        actionTile(content, "Automatic festivals", enabled("autoFestival", true), () -> changeAutomatic("autoFestival", true));
+        actionTile(content, "Automatic seasons", enabled("autoSeason", false), () -> changeAutomatic("autoSeason", false));
+        actionTile(content, "Animated theme effects", enabled("animation", true), () -> changeAutomatic("animation", true));
+        int current = prefs.getInt("seasonRegion", 0);
+        actionTile(content, "Seasonal region", SeasonalThemes.REGIONS[current], () -> {
+            glassDialog.dismiss();
+            menu("Seasonal region", SeasonalThemes.REGIONS, current, region -> {
+                prefs.edit().putInt("seasonRegion", region).apply();
+                updateLauncherIcon();
+                render();
+                automaticThemes();
+            });
+        });
+        if (prefs.contains("festivalOverrideDay")) actionTile(content, "Resume automatic themes", null, () -> {
+            glassDialog.dismiss();
+            prefs.edit().remove("festivalOverrideDay").apply();
             updateLauncherIcon();
             render();
+            automaticThemes();
         });
-        actionTile(content, "Community theme", "Import a GitHub theme JSON file", () -> pick(PICK_THEME, "application/json"));
+        showSheet(content);
+    }
+
+    private void changeAutomatic(String key, boolean fallback) {
+        glassDialog.dismiss();
+        prefs.edit().putBoolean(key, !prefs.getBoolean(key, fallback)).apply();
+        updateLauncherIcon();
+        render();
+        automaticThemes();
     }
 
     private void navaratriThemes() {
@@ -3193,8 +3583,9 @@ public final class MainActivity extends Activity {
 
         LinearLayout caption = column();
         caption.setPadding(dp(16), 0, dp(16), dp(14));
-        caption.addView(label(scene >= NewFestival.NAVARATRI ? NewFestival.navaratriCaption(scene) : "Active theme",
-            12, Color.WHITE, false));
+        String captionText = SeasonalThemes.includes(scene) ? SeasonalThemes.INDIC_NAMES[scene - SeasonalThemes.FIRST]
+            : festival >= 0 && scene >= NewFestival.NAVARATRI ? NewFestival.navaratriCaption(scene) : "Active theme";
+        caption.addView(label(captionText, 12, Color.WHITE, false));
         String label = scene < WALLPAPERS.length ? WALLPAPERS[scene] : festivalName(scene);
         caption.addView(label(label, 23, Color.WHITE, true));
         preview.addView(caption, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
@@ -3234,11 +3625,16 @@ public final class MainActivity extends Activity {
             FrameLayout card = new FrameLayout(this);
             card.setBackground(shape(panel, 19));
             card.setClipToOutline(true);
-            card.addView(new Landscape(this, style, !dark, motion(), false, false, background == Color.BLACK), new FrameLayout.LayoutParams(-1, -1));
+            card.addView(new Landscape(this, style, !dark, !SeasonalThemes.hasArt(style) && motion(), false, false, background == Color.BLACK), new FrameLayout.LayoutParams(-1, -1));
+            if ("Navaratri · Nine days".equals(names[i])) {
+                FrameLayout.LayoutParams seal = new FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER);
+                seal.bottomMargin = dp(20);
+                card.addView(artworkIcon(NewFestival.art(style).icon()), seal);
+            }
             TextView name = label(names[i] + (style == selected ? " ✓" : ""), 11,
-                dark ? Color.WHITE : color((NewFestival.includes(style) ? NewFestival.art(style).ink() : LIGHT_INKS[style])), true);
+                dark ? Color.WHITE : color((NewFestival.customArt(style) ? NewFestival.art(style).ink() : LIGHT_INKS[style])), true);
             name.setGravity(Gravity.CENTER);
-            name.setBackgroundColor(dark ? color("#DF170E29") : alpha(color((NewFestival.includes(style) ? NewFestival.art(style).paper() : LIGHT_PAPERS[style])), 245));
+            name.setBackgroundColor(dark ? color("#DF170E29") : alpha(color((NewFestival.customArt(style) ? NewFestival.art(style).paper() : LIGHT_PAPERS[style])), 245));
             card.addView(name, new FrameLayout.LayoutParams(-1, dp(31), Gravity.BOTTOM));
             LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, dp(126), 1);
             if (i > 0) size.leftMargin = dp(7);
@@ -3255,11 +3651,7 @@ public final class MainActivity extends Activity {
         content.setTag(SETTINGS_GRID);
         String[] modes = {"System", "Light", "Dark", "AMOLED"};
         actionTile(content, "Appearance", modes[prefs.getInt("mode", 2)], () -> appearance(modes));
-        String[] fonts = {"System", "Serif", "Mono", "Custom"};
-        actionTile(content, "Fonts", prefs.getString("font", "System"), () -> menu("Fonts", fonts, -1, which -> {
-            if (which == 3) pick(PICK_FONT, "*/*");
-            else { prefs.edit().putString("font", fonts[which]).apply(); render(); }
-        }));
+        actionTile(content, "Fonts", prefs.getString("font", "System"), this::fontPicker);
         actionTile(content, "App icon", ICON_NAMES[activeIcon()], this::iconPicker);
         actionTile(content, "App lock", enabled("lock", false), this::appLockSettings);
         actionTile(content, "Scheduled SMS", "View or cancel scheduled texts", this::scheduledMessages);
@@ -3328,13 +3720,90 @@ public final class MainActivity extends Activity {
         prefs.edit().putBoolean("startupNightModeSynced", true).apply();
     }
 
+    private Typeface bundledFace(BuiltInFont font) {
+        Typeface cached = bundledFaces.get(font.name());
+        if (cached != null) return cached;
+        try {
+            Typeface loaded = Typeface.createFromAsset(getAssets(), "fonts/" + font.file());
+            bundledFaces.put(font.name(), loaded);
+            return loaded;
+        } catch (RuntimeException unavailable) {
+            return Typeface.DEFAULT;
+        }
+    }
+
+    private void fontPicker() {
+        LinearLayout content = sheet("Fonts");
+        String selected = prefs.getString("font", "System");
+        for (String name : new String[]{"System", "Serif", "Mono"}) {
+            actionTile(content, name, name.equals(selected) ? "Selected" : null, () -> selectFont(name));
+        }
+        for (BuiltInFont font : BUILT_IN_FONTS) {
+            LinearLayout tile = actionTile(content, font.name(),
+                font.name().equals(selected) ? font.description() + " ✓" : font.description(), () -> selectFont(font.name()));
+            Typeface sample = bundledFace(font);
+            ((TextView) tile.getChildAt(1)).setTypeface(sample, Typeface.BOLD);
+            ((TextView) tile.getChildAt(2)).setTypeface(sample);
+        }
+        actionTile(content, "Custom", "Import a font file", () -> {
+            glassDialog.dismiss();
+            pick(PICK_FONT, "*/*");
+        });
+        actionTile(content, "Keyboard languages", "Enable Telugu typing in your keyboard", () -> {
+            try { startActivity(new Intent(android.provider.Settings.ACTION_INPUT_METHOD_SUBTYPE_SETTINGS)); }
+            catch (android.content.ActivityNotFoundException error) { toast("Open your keyboard’s language settings"); }
+        });
+        showSheet(content);
+    }
+
+    private void selectFont(String name) {
+        prefs.edit().putString("font", name).apply();
+        glassDialog.dismiss();
+        render();
+    }
+
+    private void fontLicenses() {
+        glassDialog.dismiss();
+        LinearLayout content = sheet("Font licenses");
+        for (BuiltInFont font : BUILT_IN_FONTS) {
+            actionTile(content, font.name(), "SIL Open Font License 1.1", () -> {
+                glassDialog.dismiss();
+                LinearLayout notice = sheet(font.name());
+                try (InputStream input = getAssets().open("licenses/" + font.notice())) {
+                    String text = new String(readFile(input, 16_384), java.nio.charset.StandardCharsets.UTF_8);
+                    notice.addView(label(text, 13, ink, false), new LinearLayout.LayoutParams(-1, -2));
+                } catch (java.io.IOException error) {
+                    section(notice, "License notice unavailable");
+                }
+                showSheet(notice);
+            });
+        }
+        showSheet(content);
+    }
+
     private void about() {
         LinearLayout content = sheet("About Pixel SMS");
-        TextView message = label("Pixel SMS supports carrier SMS and photo MMS. Set it as the default messaging app to receive MMS directly.",
-            15, ink, false);
-        message.setPadding(dp(5), 0, dp(5), dp(14));
-        content.addView(message);
+        aboutFeature(content, "Messages",
+            "Send and receive carrier SMS and photo MMS. Set Pixel SMS as your default messaging app for full carrier features.");
+        aboutFeature(content, "Scheduled SMS",
+            "Hold Send or use the conversation menu to pick a date and time. View or cancel queued texts in Settings. Android may delay delivery.");
+        aboutFeature(content, "Inbox tools",
+            "Search by name, number, or message. Filter, pin, favorite, and archive chats. Hold a conversation to select several. Restore items from Recently deleted for up to 30 days.");
+        aboutFeature(content, "Notifications and verification codes",
+            "Read message previews and use Reply or Mark as read. Copy OTPs from a notification or chat, and turn on 24-hour OTP cleanup in Quick Settings.");
+        aboutFeature(content, "Spam and privacy",
+            "Block senders or enable on-device detection from Spam & blocked. App Lock uses Android credentials or biometrics. Screen privacy limits screenshots.");
+        aboutFeature(content, "Make it yours",
+            "Choose Light, Dark, or AMOLED. Try animated featured, festival, and seasonal themes, Material You colors, custom palettes, fonts, icons, and conversation wallpapers.");
+        actionTile(content, "Font licenses", "Credits and license text", this::fontLicenses);
         showSheet(content);
+    }
+
+    private void aboutFeature(LinearLayout content, String title, String description) {
+        section(content, title);
+        TextView details = label(description, 14, ink, false);
+        details.setPadding(0, 0, 0, dp(5));
+        content.addView(details, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private int activeIcon() {
@@ -3347,6 +3816,7 @@ public final class MainActivity extends Activity {
         actionTile(content, "Follow theme", override == -1 ? "Selected" : "Match the active theme", () -> setIcon(-1));
         for (int i = 0; i < ICON_NAMES.length; i++) {
             if (i == 9) section(content, "Festival collection");
+            if (i == SeasonalThemes.FIRST_ICON) section(content, "Seasonal collection");
             int icon = i;
             actionTile(content, ICON_NAMES[i], override == i ? "Selected" : null, () -> setIcon(icon));
         }
@@ -3675,11 +4145,11 @@ public final class MainActivity extends Activity {
         String icon = actionIcon(title);
         View art;
         int iconIndex = java.util.Arrays.asList(ICON_NAMES).indexOf(title);
-        if (iconIndex >= 0) {
-            art = artworkIcon(ICONS[iconIndex]);
-        } else art = decoratedGlyph(icon, selected ? color("#231127") : ink);
+        int artwork = iconIndex >= 0 ? ICONS[iconIndex] : 0;
+        if (artwork != 0) art = artworkIcon(artwork);
+        else art = decoratedGlyph(icon, selected ? color("#231127") : ink);
         art.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        int artSize = dp(iconIndex < 0 ? 29 : 54);
+        int artSize = dp(artwork == 0 ? 29 : 54);
         tile.addView(art, new LinearLayout.LayoutParams(artSize, artSize));
         TextView name = label(title, 14, selected ? color("#231127") : ink, true);
         name.setGravity(Gravity.CENTER);
@@ -3729,6 +4199,11 @@ public final class MainActivity extends Activity {
             case "Choose contact" -> "people";
             case "Mark as read" -> "chat";
             case "Custom accent", "Apply color" -> "sun";
+            case "Mark all as read" -> "check";
+            case "Select conversations" -> "grid";
+            case "Archived", "Archive", "Unarchive" -> "folder";
+            case "Spam & blocked", "Block sender", "Unblock sender" -> "lock";
+            case "Scheduled messages" -> "time";
             default -> "grid";
         };
     }
@@ -3763,7 +4238,7 @@ public final class MainActivity extends Activity {
     }
 
     private View decoratedGlyph(String icon, int tint) {
-        if (icon.equals("search") && NewFestival.includes(scene)) {
+        if (icon.equals("search") && (NewFestival.includes(scene) || SeasonalThemes.includes(scene))) {
             return new FestivalScenes.Search(this, scene, motion());
         }
         if (scene == FestivalCalendar.CHRISTMAS && icon.equals("chat")) return new Glyph(this, icon, tint);
@@ -3775,14 +4250,14 @@ public final class MainActivity extends Activity {
             return glass;
         }
         if (scene == FestivalCalendar.DIWALI && icon.equals("people")) return artworkIcon(R.drawable.people_diwali);
-        if (festival < 0 || icon.equals("back") || icon.equals("close")) return new Glyph(this, icon, tint);
+        if (festival < 0 && !SeasonalThemes.includes(scene) || icon.equals("back") || icon.equals("close")) return new Glyph(this, icon, tint);
         if (scene == FestivalCalendar.HALLOWEEN && icon.equals("people")) return new FestivalGlyph(this, festival, icon);
         FrameLayout wrap = new FrameLayout(this);
         Glyph glyph = new Glyph(this, icon, tint);
         FrameLayout.LayoutParams glyphSize = new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.LEFT | Gravity.BOTTOM);
         wrap.addView(glyph, glyphSize);
-        View decoration = NewFestival.includes(scene)
-            ? new FestivalScenes.Mark(this, scene, motion())
+        View decoration = NewFestival.customArt(scene)
+            ? new FestivalScenes.Mark(this, scene, NewFestival.includes(scene) && motion())
             : new FestivalGlyph(this, festival, icon);
         wrap.addView(decoration, new FrameLayout.LayoutParams(dp(15), dp(15), Gravity.TOP | Gravity.RIGHT));
         return wrap;
@@ -3817,7 +4292,8 @@ public final class MainActivity extends Activity {
     }
 
     private boolean motion() {
-        return prefs.getBoolean("animation", true) && ValueAnimator.areAnimatorsEnabled();
+        return prefs.getBoolean("animation", true) && ValueAnimator.areAnimatorsEnabled()
+            && !getSystemService(android.os.PowerManager.class).isPowerSaveMode();
     }
 
     private TextView label(String value, float size, int color, boolean bold) {
@@ -3902,9 +4378,8 @@ public final class MainActivity extends Activity {
     @Override public void onBackPressed() { back(); }
 
     private void back() {
-        if (!locked && !selectedThreads.isEmpty()) {
-            selectedThreads.clear();
-            render();
+        if (!locked && selectionActive()) {
+            exitSelection();
         } else if (!locked && (selectedChat >= 0 || tab != 0)) {
             hideKeyboard();
             if (selectedChat >= 0) {

@@ -130,8 +130,13 @@ final class SmsNotifications {
     }
 
     static void post(Context context, String sender, String body, long arrival) {
+        if (BlockedSenders.contains(context, sender)) return;
+        boolean locked = context.getSharedPreferences("pixel", Context.MODE_PRIVATE).getBoolean("lock", false);
+        boolean candidate = SpamDetection.available(context, sender) && SpamDetection.matches(body);
+        ContactProfile contact = !locked || candidate ? contactProfile(context, sender) : null;
+        if (candidate && contact == null && SpamDetection.maySilence(context, sender)) return;
         ensureChannel(context);
-        manager(context).notify(sender, ID, build(context, sender, body, arrival));
+        manager(context).notify(sender, ID, build(context, sender, body, arrival, locked ? null : contact));
     }
 
     static void postMms(Context context, String sender, long arrival) {

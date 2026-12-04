@@ -17,7 +17,8 @@ public final class FestivalReceiver extends BroadcastReceiver {
     private static final String[] ALIASES = {".Pixel", ".Midnight", ".Diwali", ".Christmas", ".Sankranthi",
         ".Opal", ".Bhogi", ".Kanuma", ".Sakura", ".DiwaliDiyas", ".SankranthiHarvest",
         ".KanumaCattle", ".SankranthiKites", ".ChristmasSnowman", ".SakuraCollection", ".Holi", ".Halloween",
-        ".Festival_holi", ".Festival_ugadi", ".Festival_ganesh", ".Festival_onam", ".Festival_shailaputri", ".Festival_brahmacharini", ".Festival_chandraghanta", ".Festival_kushmanda", ".Festival_skandamata", ".Festival_katyayani", ".Festival_kalaratri", ".Festival_mahagauri", ".Festival_siddhidatri" };
+        ".Festival_holi", ".Festival_ugadi", ".Festival_ganesh", ".Festival_onam", ".Festival_shailaputri", ".Festival_brahmacharini", ".Festival_chandraghanta", ".Festival_kushmanda", ".Festival_skandamata", ".Festival_katyayani", ".Festival_kalaratri", ".Festival_mahagauri", ".Festival_siddhidatri",
+        ".Season_spring", ".Season_summer", ".Season_monsoon", ".Season_autumn", ".Season_dew", ".Season_winter" };
 
     @Override public void onReceive(Context context, Intent intent) {
         SharedPreferences prefs = context.getSharedPreferences("pixel", Context.MODE_PRIVATE);
@@ -25,13 +26,21 @@ public final class FestivalReceiver extends BroadcastReceiver {
     }
 
     static int scene(SharedPreferences prefs, LocalDate day) {
-        return FestivalCalendar.resolve(day, prefs.getInt("scene", 1), prefs.getBoolean("autoFestival", true),
-            prefs.getString("festivalOverrideDay", ""));
+        int manual = prefs.getInt("scene", 1);
+        if (manual < 0 || manual > SeasonalThemes.WINTER) manual = prefs.getInt("featuredScene", 1);
+        if (day.toString().equals(prefs.getString("festivalOverrideDay", ""))) return manual;
+        int festival = prefs.getBoolean("autoFestival", true) ? FestivalCalendar.festivalOn(day) : -1;
+        if (festival >= 0) return festival;
+        if (prefs.getBoolean("autoSeason", false)) {
+            return SeasonalThemes.current(day, prefs.getInt("seasonRegion", 0));
+        }
+        return manual;
     }
 
     static int icon(SharedPreferences prefs, int scene) {
         int override = prefs.getInt("iconOverride", -1);
         if (override >= 0 && override < ALIASES.length) return override;
+        if (SeasonalThemes.includes(scene)) return SeasonalThemes.FIRST_ICON + scene - SeasonalThemes.FIRST;
         if (NewFestival.includes(scene)) return NewFestival.FIRST_ICON + scene - NewFestival.HOLI;
         return switch (scene) {
             case 2 -> 8;
@@ -52,11 +61,13 @@ public final class FestivalReceiver extends BroadcastReceiver {
         if (manager == null) return;
         PendingIntent operation = PendingIntent.getBroadcast(context, 0, new Intent(context, FestivalReceiver.class),
             PendingIntent.FLAG_IMMUTABLE);
-        if (!prefs.getBoolean("autoFestival", true)) {
+        if (!prefs.getBoolean("autoFestival", true) && !prefs.getBoolean("autoSeason", false)) {
             manager.cancel(operation);
             return;
         }
-        long next = FestivalCalendar.nextChange(today).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        LocalDate change = prefs.getBoolean("autoSeason", false) || today.toString().equals(prefs.getString("festivalOverrideDay", ""))
+            ? today.plusDays(1) : FestivalCalendar.nextChange(today);
+        long next = change.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
         manager.set(AlarmManager.RTC, next, operation);
     }
 
