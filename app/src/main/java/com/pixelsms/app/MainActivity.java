@@ -1061,8 +1061,7 @@ public final class MainActivity extends Activity {
             conversation();
         } else {
             switch (tab) {
-                case 0 -> inbox();
-                case 1 -> people();
+                case 0, 1 -> inbox();
                 case 2 -> themes();
                 case 3 -> settings();
                 default -> throw new IllegalStateException();
@@ -1091,6 +1090,7 @@ public final class MainActivity extends Activity {
     }
 
     private void inbox() {
+        boolean people = tab == 1;
         LinearLayout header = row();
         header.setPadding(dp(16), 0, dp(14), 0);
         page.addView(header, new LinearLayout.LayoutParams(-1, dp(68)));
@@ -1115,6 +1115,10 @@ public final class MainActivity extends Activity {
             header.addView(searchField, new LinearLayout.LayoutParams(0, dp(48), 1));
             EditText liveField = searchField;
             header.addView(iconButton("close", "Clear search", () -> liveField.setText("")));
+        } else if (people) {
+            header.addView(label("People", 25, ink, true), new LinearLayout.LayoutParams(0, -2, 1));
+            header.addView(iconButton("search", "Search messages", this::startSearch));
+            header.addView(iconButton("more", "Inbox options", this::inboxOptions));
         } else {
             ImageView logo = artworkIcon(ICONS[activeIcon()]);
             header.addView(logo, new LinearLayout.LayoutParams(dp(39), dp(39)));
@@ -1135,6 +1139,7 @@ public final class MainActivity extends Activity {
         LinearLayout filters = row();
         strip.addView(filters);
         page.addView(strip);
+        if (people) strip.setVisibility(View.GONE);
 
         FrameLayout feed = new FrameLayout(this);
         page.addView(feed, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -1169,11 +1174,11 @@ public final class MainActivity extends Activity {
             });
         }
         strip.post(() -> strip.scrollTo(chips[filter].getLeft() - dp(16), 0));
-        populateInbox(list);
+        populateThreads(list, people);
         if (searchField != null) {
             watch(searchField, value -> {
                 query = value;
-                populateInbox(list);
+                populateThreads(list, people);
                 scroll.scrollTo(0, 0);
             });
             searchField.setId(android.R.id.input);
@@ -1396,19 +1401,64 @@ public final class MainActivity extends Activity {
         populateThreads(list, false);
     }
 
+    private boolean hasStructuredSearch(String[] terms) {
+        for (String term : terms) {
+            if (term.startsWith("from:") || term.startsWith("date:") || term.startsWith("has:")) return true;
+        }
+        return false;
+    }
+
+    private JSONObject findStructuredMatch(JSONObject chat, String[] terms, java.time.ZoneId zone) {
+        String sender = (chat.optString("name") + " " + chat.optString("rawAddress") + " " +
+            chat.optString("number")).toLowerCase(Locale.ROOT);
+        JSONArray messages = chat.optJSONArray("messages");
+        if (messages == null) return null;
+        for (int index = messages.length() - 1; index >= 0; index--) {
+            JSONObject item = messages.optJSONObject(index);
+            if (item == null || deleted(item)) continue;
+            String body = item.optString("body");
+            String lowerBody = body.toLowerCase(Locale.ROOT);
+            boolean matches = true;
+            for (String term : terms) {
+                matches = switch (term) {
+                    case "has:otp" -> !otp(item).isEmpty();
+                    case "has:link" -> android.util.Patterns.WEB_URL.matcher(body).find();
+                    case "has:attachment" -> !item.optString("image").isEmpty() ||
+                        (item.optJSONArray("media") != null && item.optJSONArray("media").length() > 0);
+                    default -> {
+                        if (term.startsWith("from:")) yield sender.contains(term.substring(5));
+                        if (term.startsWith("date:")) {
+                            long timestamp = item.optLong("receivedAt");
+                            yield timestamp > 0 && java.time.Instant.ofEpochMilli(timestamp).atZone(zone)
+                                .toLocalDate().toString().equals(term.substring(5));
+                        }
+                        yield lowerBody.contains(term);
+                    }
+                };
+                if (!matches) break;
+            }
+            if (matches) return item;
+        }
+        return null;
+    }
+
     private boolean populateThreads(LinearLayout list, boolean people) {
         var rows = new java.util.ArrayList<InboxRow>();
         java.text.DateFormat timeFormat = null;
         java.text.DateFormat dateFormat = null;
         var zone = java.time.ZoneId.systemDefault();
         var today = java.time.LocalDate.now(zone);
-        String search = people ? "" : query.trim().toLowerCase(Locale.ROOT);
+        String search = query.trim().toLowerCase(Locale.ROOT);
         String[] terms = search.isEmpty() ? new String[0] : search.split("\\s+");
         for (int index : orderedThreads()) {
             JSONObject chat = conversations.optJSONObject(index);
             if (hiddenFromInbox(chat) || (people ? phoneNumber(chat.optString("number")).isEmpty() : !inCategory(chat))) continue;
             String snippet = preview(chat);
-            if (terms.length > 0) {
+            if (hasStructuredSearch(terms)) {
+                JSONObject match = findStructuredMatch(chat, terms, zone);
+                if (match == null) continue;
+                snippet = match.optString("body");
+            } else if (terms.length > 0) {
                 String name = chat.optString("name").toLowerCase(Locale.ROOT);
                 JSONArray messages = chat.optJSONArray("messages");
                 StringBuilder corpus = new StringBuilder(name);
@@ -1436,6 +1486,13 @@ public final class MainActivity extends Activity {
         }
         boolean showPermission = !searching && !people && checkSelfPermission(READ_SMS) != PackageManager.PERMISSION_GRANTED;
         String status = null;
+        if (people && searching && rows.isEmpty() && !search.isEmpty()) {
+            status = switch (inboxState) {
+                case LOADING -> "Loading phone SMS…";
+                case ERROR -> "Could not read phone SMS. Tap to retry.";
+                case EMPTY, LOADED -> "No matching conversations";
+            };
+        }
         if (rows.isEmpty() && !searching && !showPermission) {
             if (checkSelfPermission(READ_SMS) != PackageManager.PERMISSION_GRANTED) {
                 status = "Allow SMS access to show phone conversations";
@@ -1465,7 +1522,7 @@ public final class MainActivity extends Activity {
             actionTile(list, "Show phone SMS", "Allow read access to your SMS history",
                 () -> requestPermissions(new String[]{READ_SMS}, SMS_PERMISSION));
         }
-        if (searching && !selectionActive()) {
+        if (searching && !selectionActive() && !people) {
             LinearLayout contacts = column();
             list.addView(contacts, 0);
             findRecipients(contacts, query, false, !rows.isEmpty() || inboxState == InboxState.LOADING);
@@ -1654,7 +1711,7 @@ public final class MainActivity extends Activity {
     }
 
     private void dock() {
-        if (searching && tab == 0) return;
+        if (searching && (tab == 0 || tab == 1)) return;
         FrameLayout dock = new FrameLayout(this);
         boolean floating = glassDockEnabled();
         dock.setBackground(floating ? translucentDock() : glass(36, false));
@@ -1769,21 +1826,6 @@ public final class MainActivity extends Activity {
         previousTab = tab;
         tab = destination;
         render();
-    }
-
-    private void people() {
-        if (!selectionActive()) heading("People", null);
-        else {
-            LinearLayout header = row();
-            header.setPadding(dp(16), 0, dp(14), 0);
-            header.addView(iconButton("close", "Clear selection", () -> { exitSelection(); }));
-            selectionCountLabel = label(selectedThreads.size() + " selected", 20, ink, true);
-            header.addView(selectionCountLabel, new LinearLayout.LayoutParams(0, -2, 1));
-            header.addView(iconButton("more", "Selected conversation actions", this::selectionActions));
-            page.addView(header, new LinearLayout.LayoutParams(-1, dp(68)));
-        }
-        threadList = scrollBody();
-        populateThreads(threadList, true);
     }
 
     private void compose() {
@@ -2413,6 +2455,7 @@ public final class MainActivity extends Activity {
             }
         }
         bubble.addView(body);
+        var tokens = MessageTokens.extract(message.optString("body"), otp(message));
         if (message.has("mmsDownloadSender") && !deleted(message) && NativeMms.isDefault(this)) {
             TextView download = label("Download MMS", 14, bubbleInk, true);
             click(download, () -> {
@@ -2435,8 +2478,11 @@ public final class MainActivity extends Activity {
         bubble.setOnLongClickListener(view -> {
             String otp = otp(message);
             String copy = otp.isEmpty() ? "Copy text" : "Copy OTP";
-            menu("Message actions", new String[]{copy, "Delete message"}, -1, choice -> {
+            String[] actions = otp.isEmpty() ? new String[]{copy, "Delete message"}
+                : new String[]{copy, "Delete message", "Copy text"};
+            menu("Message actions", actions, -1, choice -> {
                 if (choice == 0) copyText(otp.isEmpty() ? message.optString("body") : otp, !otp.isEmpty());
+                else if (choice == 2) copyText(message.optString("body"), true);
                 else {
                     JSONObject chat = conversations.optJSONObject(selectedChat);
                     setMessageDeleted(chat, message, System.currentTimeMillis());
@@ -2447,7 +2493,67 @@ public final class MainActivity extends Activity {
             });
             return true;
         });
+        if (!tokens.isEmpty()) attachInlineTokenCopy(body, bubble, tokens, bubbleInk);
         return bubble;
+    }
+
+    private void attachInlineTokenCopy(TextView body, View bubble,
+            java.util.List<MessageTokens.Token> tokens, int ink) {
+        var styled = new android.text.SpannableString(body.getText());
+        int padding = dp(5);
+        for (MessageTokens.Token token : tokens) {
+            int start = token.start();
+            while (start < token.end()) {
+                int count = body.getPaint().breakText(styled, start, token.end(), true,
+                    body.getMaxWidth() - 2 * padding - 1, null);
+                int end = start + Math.max(count, 1);
+                if (end < token.end() && Character.isLowSurrogate(styled.charAt(end))) end++;
+                styled.setSpan(new InlineTokenHighlight(padding, ink, token), start, end,
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                start = end;
+            }
+        }
+        body.setText(styled);
+        class TokenTouch implements View.OnTouchListener {
+            private MessageTokens.Token pressed;
+
+            @Override public boolean onTouch(View view, android.view.MotionEvent event) {
+                if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
+                    pressed = null;
+                    android.text.Layout layout = body.getLayout();
+                    if (layout != null) {
+                        float x = event.getX() - body.getTotalPaddingLeft() + body.getScrollX();
+                        float y = event.getY() - body.getTotalPaddingTop() + body.getScrollY();
+                        var path = new android.graphics.Path();
+                        var bounds = new android.graphics.RectF();
+                        int line = layout.getLineForVertical((int) y);
+                        for (var span : styled.getSpans(layout.getLineStart(line), layout.getLineEnd(line),
+                                InlineTokenHighlight.class)) {
+                            layout.getSelectionPath(styled.getSpanStart(span), styled.getSpanEnd(span), path);
+                            path.computeBounds(bounds, true);
+                            if (bounds.contains(x, y)) {
+                                pressed = span.token;
+                                break;
+                            }
+                        }
+                    }
+                } else if (event.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL ||
+                        event.getActionMasked() == android.view.MotionEvent.ACTION_UP) {
+                    pressed = null;
+                }
+                return false;
+            }
+
+            private boolean copyOrOpenMenu() {
+                if (pressed == null) return bubble.performLongClick();
+                copyText(pressed.value(), pressed.sensitive());
+                return true;
+            }
+
+        }
+        TokenTouch touch = new TokenTouch();
+        body.setOnTouchListener(touch);
+        body.setOnLongClickListener(view -> touch.copyOrOpenMenu());
     }
 
     private void enter(View view, int distance, int duration) {
@@ -2673,7 +2779,8 @@ public final class MainActivity extends Activity {
                     removeFile(item.optString("image"));
                     messages.remove(j);
                     changed = true;
-                } else if (deletedAt == 0 && !deleted(chat) && !otp(item).isEmpty()) {
+                } else if (deletedAt == 0 && !deleted(chat) && !item.optBoolean("outgoing") &&
+                    !OtpCodes.findForExpiry(item.optString("body")).isEmpty()) {
                     if (!item.has("receivedAt")) {
                         put(item, "receivedAt", now);
                         changed = true;

@@ -150,7 +150,7 @@ public final class PixelQaInstrumentation extends Instrumentation {
             Object saved = get(activity, "conversations");
             int previousChat = (int) get(activity, "selectedChat");
             try {
-                String text = "Your OTP is 820731";
+                String text = "Indane DAC 820731. Visit https://example.com/help or call +1-202-555-0187.";
                 var chat = chat("OTP test", text, "SMS", "OTP", false);
                 JSONObject message = chat.optJSONArray("messages").optJSONObject(0);
                 message.put("time", "10:24");
@@ -166,6 +166,36 @@ public final class PixelQaInstrumentation extends Instrumentation {
                 var copied = clipboard.getPrimaryClip();
                 expect(copied != null && "820731".contentEquals(copied.getItemAt(0).getText()),
                     "Copy OTP from chat did not copy just the code");
+                var messageBody = (android.widget.TextView) findLabel((View) get(activity, "root"), text);
+                var styled = (android.text.Spanned) messageBody.getText();
+                var highlights = styled.getSpans(0, styled.length(), InlineTokenHighlight.class);
+                expect(highlights.length == 3, "Expected three inline token highlights");
+                messageBody.measure(View.MeasureSpec.makeMeasureSpec(messageBody.getMaxWidth(), View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+                messageBody.layout(0, 0, messageBody.getMeasuredWidth(), messageBody.getMeasuredHeight());
+                for (var highlight : highlights) {
+                    String value = highlight.token.value();
+                    var path = new android.graphics.Path();
+                    var bounds = new android.graphics.RectF();
+                    messageBody.getLayout().getSelectionPath(styled.getSpanStart(highlight), styled.getSpanEnd(highlight), path);
+                    path.computeBounds(bounds, true);
+                    float x = bounds.centerX() + messageBody.getTotalPaddingLeft();
+                    float y = bounds.centerY() + messageBody.getTotalPaddingTop();
+                    long now = android.os.SystemClock.uptimeMillis();
+                    var down = android.view.MotionEvent.obtain(now, now, android.view.MotionEvent.ACTION_DOWN, x, y, 0);
+                    messageBody.dispatchTouchEvent(down);
+                    down.recycle();
+                    expect(messageBody.performLongClick(), "Inline highlight did not handle long press");
+                    expect(value.contentEquals(clipboard.getPrimaryClip().getItemAt(0).getText()),
+                        "Inline highlight did not copy the exact value");
+                    var cancel = android.view.MotionEvent.obtain(now, now, android.view.MotionEvent.ACTION_CANCEL, x, y, 0);
+                    messageBody.dispatchTouchEvent(cancel);
+                    cancel.recycle();
+                }
+                expect(bubble.performLongClick(), "Whole-message actions unavailable");
+                clickDialogLabel("Copy text");
+                expect(text.contentEquals(clipboard.getPrimaryClip().getItemAt(0).getText()),
+                    "Whole-message copy changed the original content");
             } catch (org.json.JSONException error) {
                 throw new AssertionError(error);
             } finally {
@@ -653,7 +683,8 @@ public final class PixelQaInstrumentation extends Instrumentation {
         int filter = (int) get(activity, "filter");
         String blockedSender = "+12025550197";
         try {
-            JSONObject unread = chat("Unread fixture", "Hello", "SMS", "Personal", false).put("unread", 2);
+            JSONObject unread = chat("Unread fixture", "Hello", "SMS", "Personal", false)
+                .put("unread", 2).put("number", "+12025550196");
             JSONObject archived = chat("Archived fixture", "Kept", "SMS", "Personal", false)
                 .put("archived", true).put("unread", 1);
             JSONObject blocked = chat("Blocked fixture", "Silenced", "SMS", "Personal", false)
@@ -680,6 +711,22 @@ public final class PixelQaInstrumentation extends Instrumentation {
                 expect(dialog.isShowing() && hasLabel(dialog.getWindow().getDecorView(), pair[1]), "Inbox option failed: " + pair[0]);
                 dialog.dismiss();
             }
+            render(1);
+            root = (View) get(activity, "root");
+            expect(findDescription(root, "Inbox options").performClick(), "People inbox options unavailable");
+            ((android.app.Dialog) get(activity, "glassDialog")).dismiss();
+            expect(findDescription(root, "New conversation").performClick(), "People compose unavailable");
+            var composer = (android.app.Dialog) get(activity, "glassDialog");
+            expect(hasLabel(composer.getWindow().getDecorView(), "New conversation"), "People compose did not open");
+            composer.dismiss();
+            expect(findDescription(root, "Search messages").performClick(), "People search unavailable");
+            root = (View) get(activity, "root");
+            var search = (EditText) root.findViewById(android.R.id.input);
+            search.setText("Hello");
+            expect(hasLabel(root, "Unread fixture"), "People search missed a numbered conversation");
+            search.setText("different");
+            expect(!hasLabel(root, "Unread fixture"), "People search retained an unrelated conversation");
+            invoke("closeSearch");
         } catch (org.json.JSONException error) {
             throw new AssertionError(error);
         } finally {
@@ -758,7 +805,7 @@ public final class PixelQaInstrumentation extends Instrumentation {
         set(activity, "filter", 3);
         expect(!(boolean) invoke("inCategory", new Class<?>[]{JSONObject.class}, person), "Personal chat in OTP");
         set(activity, "filter", 0);
-        for (String query : new String[]{"Ada Tester", "2025550147", "library tonight"}) {
+        for (String query : new String[]{"Ada Tester", "2025550147", "library tonight", "from:ada library"}) {
             set(activity, "query", query);
             LinearLayout results = new LinearLayout(activity);
             invoke("populateInbox", new Class<?>[]{LinearLayout.class}, results);
@@ -771,6 +818,14 @@ public final class PixelQaInstrumentation extends Instrumentation {
             expect(OtpCodes.find("Your verification code is " + code).equals(code), "OTP length " + digits);
         }
         expect(OtpCodes.find("Order 612345 was delivered").isEmpty(), "Order number mistaken for OTP");
+        expect(OtpCodes.find("Indane DAC 0042").equals("0042"), "Four-digit DAC lost its leading zeros");
+        expect(OtpCodes.find("Indane DAC: 045678").equals("045678"), "Six-digit DAC was missed");
+        expect(OtpCodes.find("Indane DAC 12345").isEmpty(), "Invalid DAC length was accepted");
+        expect(OtpCodes.findForExpiry("Indane DAC 045678").isEmpty(), "DAC changed existing expiry eligibility");
+        var tokens = MessageTokens.extract("DAC 0042. Visit https://example.com/redeem or call +1-202-555-0187.", "0042");
+        expect(tokens.size() == 3 && tokens.get(0).value().equals("0042") && tokens.get(0).sensitive() &&
+            tokens.get(1).value().equals("https://example.com/redeem") &&
+            tokens.get(2).value().equals("+1-202-555-0187"), "Glass bubbles did not isolate the three copy values");
         report.append("Name, number and body search, nine filters, and 4–8 digit OTP detection.\n");
     }
 

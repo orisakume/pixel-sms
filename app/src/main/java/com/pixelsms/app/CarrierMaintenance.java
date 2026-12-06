@@ -80,7 +80,7 @@ public final class CarrierMaintenance extends JobService {
             new String[]{Long.toString(now - 24 * HOUR)}, "date DESC")) {
             int checked = 0;
             while (rows != null && checked++ < 4_000 && rows.moveToNext()) {
-                if (!OtpCodes.find(rows.getString(2)).isEmpty()) result.add(new Code(rows.getString(0), rows.getLong(1)));
+                if (!OtpCodes.findForExpiry(rows.getString(2)).isEmpty()) result.add(new Code(rows.getString(0), rows.getLong(1)));
             }
         } catch (RuntimeException error) {
             Log.w("PixelSms", "Scheduled OTP cleanup could not read SMS", error);
