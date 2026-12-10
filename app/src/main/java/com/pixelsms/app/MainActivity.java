@@ -50,6 +50,9 @@ public final class MainActivity extends Activity {
     private static final String[] FESTIVALS = {"Diwali", "Christmas", "Sankranthi", "Bhogi", "Kanuma", "Halloween"};
     private static final Object ACTION_GRID_ROW = new Object();
     private static final Object SETTINGS_GRID = new Object();
+    private static final Object LOCALIZED_ACTIONS = new Object();
+    private boolean indiaIdentity;
+    private int languageColumn;
     private static final String[] FILTERS = {"All", "Unread", "Personal", "OTP", "SMS", "MMS", "Internet", "Updates", "Favorites"};
     private static final String[] THEME_ACCENTS = {"#B95BF2", "#8199EF", "#F17FB9", "#F4A24F", "#60C4A5", "#67C4EE", "#FFA859", "#D892DA", "#F4A35F"};
     private static final String[] LIGHT_PAPERS = {
@@ -89,6 +92,8 @@ public final class MainActivity extends Activity {
         }
     };
     private int tab, previousTab = -1, selectedChat = -1, filter, scene, festival;
+    private String unlockedPrivateSender;
+    private boolean privateFolderShowing;
     private static final long DAY = 86_400_000L;
     private final java.util.Set<Integer> selectedThreads = new java.util.LinkedHashSet<>();
     private boolean searching, openingConversation, selecting;
@@ -351,6 +356,12 @@ public final class MainActivity extends Activity {
         smsReloadRequested = false;
         contactHandler.removeCallbacks(checkTrashAfterDelay);
         super.onStop();
+        if (privateFolderShowing && glassDialog != null) glassDialog.dismiss();
+        if (unlockedPrivateSender != null) {
+            unlockedPrivateSender = null;
+            if (glassDialog != null) glassDialog.dismiss();
+            render();
+        }
         if (prefs.getBoolean("lock", false) && !isChangingConfigurations() && !authenticating && !picking) {
             if (glassDialog != null) glassDialog.dismiss();
             locked = true;
@@ -918,7 +929,7 @@ public final class MainActivity extends Activity {
         if (prefs.getBoolean("dynamic", false) && android.os.Build.VERSION.SDK_INT >= 31) {
             accent = getColor(dark ? android.R.color.system_accent1_200 : android.R.color.system_accent1_700);
         }
-        if (festival >= 0 || SeasonalThemes.hasArt(scene)) accent = color(NewFestival.customArt(scene) ? NewFestival.art(scene).accent() : THEME_ACCENTS[scene]);
+        if (festival >= 0 || NewFestival.customArt(scene)) accent = color(NewFestival.customArt(scene) ? NewFestival.art(scene).accent() : THEME_ACCENTS[scene]);
         background = mode == 3 ? Color.BLACK : mix(dark ? color("#110D19") : color((NewFestival.customArt(scene) ? NewFestival.art(scene).paper() : LIGHT_PAPERS[scene])), accent, dark ? .10f : .055f);
         panel = mix(mode == 3 ? color("#101014") : background, accent, dark ? .16f : .11f);
         ink = color(dark ? "#FAF3FF" : (NewFestival.customArt(scene) ? NewFestival.art(scene).ink() : LIGHT_INKS[scene]));
@@ -941,7 +952,7 @@ public final class MainActivity extends Activity {
     }
 
     private void updateScreenPrivacy() {
-        if (prefs.getBoolean("lock", false) || prefs.getBoolean("secure", false)) {
+        if (prefs.getBoolean("lock", false) || prefs.getBoolean("secure", false) || unlockedPrivateSender != null) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         } else {
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -949,6 +960,14 @@ public final class MainActivity extends Activity {
     }
 
     private void render() {
+        indiaIdentity = PixelIdentity.availableInRegion(this);
+        languageColumn = AppLanguage.column(prefs.getString(AppLanguage.KEY, ""));
+        JSONObject current = conversations == null ? null : conversations.optJSONObject(selectedChat);
+        if (current != null && isPrivate(current) && !privateAccess(current)) {
+            selectedChat = -1;
+            draftText = "";
+            attachment = "";
+        }
         cleanUp(false);
         colors();
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(background));
@@ -1116,7 +1135,7 @@ public final class MainActivity extends Activity {
             EditText liveField = searchField;
             header.addView(iconButton("close", "Clear search", () -> liveField.setText("")));
         } else if (people) {
-            header.addView(label("People", 25, ink, true), new LinearLayout.LayoutParams(0, -2, 1));
+            header.addView(label(ui("People"), 25, ink, true), new LinearLayout.LayoutParams(0, -2, 1));
             header.addView(iconButton("search", "Search messages", this::startSearch));
             header.addView(iconButton("more", "Inbox options", this::inboxOptions));
         } else {
@@ -1252,6 +1271,9 @@ public final class MainActivity extends Activity {
 
     private void inboxOptions() {
         LinearLayout content = sheet("Inbox options");
+        content.setTag(LOCALIZED_ACTIONS);
+        actionTile(content, "Private conversations", null,
+            () -> replaceIdentitySheet(() -> authenticatePrivate(this::showPrivateConversations)));
         actionTile(content, "Mark all as read", null, this::confirmMarkInboxRead);
         actionTile(content, "Select conversations", null, () -> {
             glassDialog.dismiss();
@@ -1297,7 +1319,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean hiddenFromInbox(JSONObject chat) {
-        return deleted(chat) || chat.optBoolean("archived") || isBlocked(chat) || isSuspectedSpam(chat);
+        return deleted(chat) || isPrivate(chat) || chat.optBoolean("archived") || isBlocked(chat) || isSuspectedSpam(chat);
     }
 
     private boolean isSuspectedSpam(JSONObject chat) {
@@ -1317,7 +1339,7 @@ public final class MainActivity extends Activity {
     private void openOrganizedInbox(boolean spam) {
         glassDialog.dismiss();
         LinearLayout content = sheet(spam ? "Spam & blocked" : "Archived");
-        if (spam) actionTile(content, "Automatic spam detection", enabled(SpamDetection.ENABLED, false), () -> {
+        if (spam) actionTile(content, "Automatic spam detection", enabled(SpamDetection.ENABLED, SpamDetection.DEFAULT_ENABLED), () -> {
             prefs.edit().putBoolean(SpamDetection.ENABLED, !SpamDetection.enabled(this)).apply();
             refreshThreadList(false);
             openOrganizedInbox(true);
@@ -1328,7 +1350,7 @@ public final class MainActivity extends Activity {
             JSONObject chat = conversations.optJSONObject(index);
             boolean blocked = isBlocked(chat);
             boolean suspected = !blocked && isSuspectedSpam(chat);
-            if (deleted(chat) || (spam ? !blocked && !suspected : !chat.optBoolean("archived") || blocked || suspected)) continue;
+            if (deleted(chat) || isPrivate(chat) || (spam ? !blocked && !suspected : !chat.optBoolean("archived") || blocked || suspected)) continue;
             found = true;
             if (spam) displayedSenders.add(BlockedSenders.key(senderOf(chat)));
             actionTile(content, chat.optString("name"), suspected ? "Suspected spam · " + preview(chat) : preview(chat), () -> {
@@ -1337,6 +1359,7 @@ public final class MainActivity extends Activity {
             });
         }
         if (spam) for (String sender : BlockedSenders.entries(this)) {
+            if (PrivateSenders.contains(this, sender)) continue;
             if (displayedSenders.contains(sender)) continue;
             found = true;
             actionTile(content, sender, "Unblock sender", () -> {
@@ -1409,7 +1432,7 @@ public final class MainActivity extends Activity {
     }
 
     private JSONObject findStructuredMatch(JSONObject chat, String[] terms, java.time.ZoneId zone) {
-        String sender = (chat.optString("name") + " " + chat.optString("rawAddress") + " " +
+        String sender = (senderDisplayName(chat) + " " + chat.optString("name") + " " + chat.optString("rawAddress") + " " +
             chat.optString("number")).toLowerCase(Locale.ROOT);
         JSONArray messages = chat.optJSONArray("messages");
         if (messages == null) return null;
@@ -1459,7 +1482,7 @@ public final class MainActivity extends Activity {
                 if (match == null) continue;
                 snippet = match.optString("body");
             } else if (terms.length > 0) {
-                String name = chat.optString("name").toLowerCase(Locale.ROOT);
+                String name = (senderDisplayName(chat) + " " + chat.optString("name")).toLowerCase(Locale.ROOT);
                 JSONArray messages = chat.optJSONArray("messages");
                 StringBuilder corpus = new StringBuilder(name);
                 boolean foundSnippet = matches(name, terms);
@@ -1481,7 +1504,7 @@ public final class MainActivity extends Activity {
                 timeFormat = android.text.format.DateFormat.getTimeFormat(this);
                 dateFormat = android.text.format.DateFormat.getDateFormat(this);
             }
-            rows.add(new InboxRow(index, deviceChat(chat) ? "carrier:" + chat.optString("threadKey") : chat, chat.optString("name"), snippet, inboxTimestamp(chat, timeFormat, dateFormat, zone, today), chat.optInt("unread"),
+            rows.add(new InboxRow(index, deviceChat(chat) ? "carrier:" + chat.optString("threadKey") : chat, senderDisplayName(chat), snippet, inboxTimestamp(chat, timeFormat, dateFormat, zone, today), chat.optInt("unread"),
                 chat.optBoolean("pinned"), chat.optBoolean("favorite"), selectedThreads.contains(index)));
         }
         boolean showPermission = !searching && !people && checkSelfPermission(READ_SMS) != PackageManager.PERMISSION_GRANTED;
@@ -1528,7 +1551,7 @@ public final class MainActivity extends Activity {
             findRecipients(contacts, query, false, !rows.isEmpty() || inboxState == InboxState.LOADING);
         }
         if (status != null) {
-            TextView empty = label(status, 16, people ? muted : ink, !people);
+            TextView empty = label(ui(status), 16, people ? muted : ink, !people);
             if (people) empty.setPadding(dp(5), dp(10), dp(5), dp(10));
             else {
                 empty.setGravity(Gravity.CENTER);
@@ -1616,7 +1639,10 @@ public final class MainActivity extends Activity {
             + name, 16, ink, true);
         title.setSingleLine();
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        content.addView(title);
+        LinearLayout senderLine = row();
+        senderLine.addView(title, new LinearLayout.LayoutParams(-2, -2, 1));
+        if (!selectionActive()) addPixelIdentity(senderLine, conversations.optJSONObject(index));
+        content.addView(senderLine, new LinearLayout.LayoutParams(-2, -2));
         TextView subtitle = label(item.snippet(), 14, muted, false);
         subtitle.setSingleLine();
         subtitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -1707,7 +1733,8 @@ public final class MainActivity extends Activity {
     }
 
     private boolean festivalDockHasBottomLane() {
-        return scene == NewFestival.ONAM || scene == NewFestival.GANESH || (scene >= NewFestival.NAVARATRI && NewFestival.includes(scene));
+        return scene == NewFestival.ONAM || scene == NewFestival.GANESH ||
+            (scene >= NewFestival.NAVARATRI && NewFestival.includes(scene));
     }
 
     private void dock() {
@@ -1752,10 +1779,10 @@ public final class MainActivity extends Activity {
             LinearLayout item = column();
             item.setGravity(Gravity.CENTER);
             item.addView(decoratedGlyph(SYMBOLS[index], tint), new LinearLayout.LayoutParams(dp(27), dp(27)));
-            TextView tabLabel = label(TABS[index], 10, tint, active);
+            TextView tabLabel = label(ui(TABS[index]), 10, tint, active);
             tabLabel.setGravity(Gravity.CENTER);
             item.addView(tabLabel, new LinearLayout.LayoutParams(-2, -2));
-            item.setContentDescription(TABS[index]);
+            item.setContentDescription(ui(TABS[index]));
             item.setSelected(active);
             buttons.addView(item, new LinearLayout.LayoutParams(0, -1, 1));
             click(item, () -> navigate(destination));
@@ -2109,7 +2136,78 @@ public final class MainActivity extends Activity {
         openChat(conversations.length() - 1);
     }
 
+    private boolean isPrivate(JSONObject chat) {
+        return PrivateSenders.contains(this, senderOf(chat));
+    }
+
+    private boolean privateAccess(JSONObject chat) {
+        return BlockedSenders.key(senderOf(chat)).equals(unlockedPrivateSender);
+    }
+
+    private void authenticatePrivate(Runnable onSuccess) {
+        int methods = android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG |
+            android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL;
+        var manager = getSystemService(android.hardware.biometrics.BiometricManager.class);
+        if (manager.canAuthenticate(methods) != android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS) {
+            toast("Set up a screen lock in Android Settings first");
+            return;
+        }
+        if (authenticating) return;
+        authenticating = true;
+        new android.hardware.biometrics.BiometricPrompt.Builder(this)
+            .setTitle("Private conversations").setAllowedAuthenticators(methods).build()
+            .authenticate(new android.os.CancellationSignal(), getMainExecutor(),
+                new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                    @Override public void onAuthenticationSucceeded(
+                            android.hardware.biometrics.BiometricPrompt.AuthenticationResult result) {
+                        authenticating = false;
+                        if (!locked && !isFinishing()) onSuccess.run();
+                    }
+
+                    @Override public void onAuthenticationError(int code, CharSequence message) {
+                        authenticating = false;
+                    }
+                });
+    }
+
+    private void showPrivateConversations() {
+        LinearLayout content = sheet("Private conversations");
+        boolean found = false;
+        for (int index : orderedThreads()) {
+            JSONObject chat = conversations.optJSONObject(index);
+            if (deleted(chat) || !isPrivate(chat)) continue;
+            found = true;
+            String sender = BlockedSenders.key(senderOf(chat));
+            actionTile(content, senderDisplayName(chat), null, () -> {
+                glassDialog.dismiss();
+                openPrivateSender(sender);
+            });
+        }
+        if (!found) section(content, "No private conversations");
+        privateFolderShowing = true;
+        showSheet(content);
+        glassDialog.setOnDismissListener(dialog -> privateFolderShowing = false);
+    }
+
+    private void openPrivateSender(String sender) {
+        for (int index : orderedThreads()) {
+            JSONObject chat = conversations.optJSONObject(index);
+            if (!deleted(chat) && isPrivate(chat) && BlockedSenders.key(senderOf(chat)).equals(sender)) {
+                unlockedPrivateSender = sender;
+                openChat(index);
+                return;
+            }
+        }
+    }
+
     private void openChat(int index) {
+        JSONObject chat = conversations.optJSONObject(index);
+        if (chat == null) return;
+        if (isPrivate(chat) && !privateAccess(chat)) {
+            String sender = BlockedSenders.key(senderOf(chat));
+            authenticatePrivate(() -> openPrivateSender(sender));
+            return;
+        }
         hideKeyboard();
         selectedChat = index;
         openingConversation = true;
@@ -2128,12 +2226,17 @@ public final class MainActivity extends Activity {
         header.addView(back, new LinearLayout.LayoutParams(dp(40), dp(40)));
         LinearLayout identity = column();
         identity.setPadding(dp(8), 0, dp(3), 0);
-        TextView name = label(chat.optString("name"), 18, ink, true);
+        TextView name = label(senderDisplayName(chat), 18, ink, true);
         name.setSingleLine();
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        identity.addView(name);
+        LinearLayout senderLine = row();
+        senderLine.addView(name, new LinearLayout.LayoutParams(-2, -2, 1));
+        addPixelIdentity(senderLine, chat);
+        identity.addView(senderLine, new LinearLayout.LayoutParams(-2, -2));
         String number = chat.optString("number").trim();
-        TextView mobile = label(number.isEmpty() ? "Add mobile number" : number, 12, muted, false);
+        String senderHeader = chat.optString("rawAddress");
+        TextView mobile = label(number.isEmpty() ? (deviceChat(chat) ? senderHeader : "Add mobile number") : number,
+            12, muted, false);
         mobile.setSingleLine();
         mobile.setEllipsize(android.text.TextUtils.TruncateAt.END);
         identity.addView(mobile);
@@ -2159,7 +2262,7 @@ public final class MainActivity extends Activity {
         root.addView(wallpaperLayer, 0, wallpaperBounds);
         String wallpaper = chat.optString("photo");
         Landscape backdrop;
-        int storedWallpaper = chat.optInt("wallpaper", -1);
+        int storedWallpaper = conversationWallpaper(chat);
         int artwork = storedWallpaper < 0 ? scene : storedWallpaper;
         if (wallpaper.isEmpty()) {
             backdrop = addLandscape(wallpaperLayer, artwork, motion());
@@ -2478,10 +2581,14 @@ public final class MainActivity extends Activity {
         bubble.setOnLongClickListener(view -> {
             String otp = otp(message);
             String copy = otp.isEmpty() ? "Copy text" : "Copy OTP";
-            String[] actions = otp.isEmpty() ? new String[]{copy, "Delete message"}
-                : new String[]{copy, "Delete message", "Copy text"};
+            String[] actions = otp.isEmpty() ? new String[]{copy, "Delete message", "Translate"}
+                : new String[]{copy, "Delete message", "Copy text", "Translate"};
             menu("Message actions", actions, -1, choice -> {
                 if (choice == 0) copyText(otp.isEmpty() ? message.optString("body") : otp, !otp.isEmpty());
+                else if (choice == actions.length - 1) {
+                    glassDialog.dismiss();
+                    translateMessage(message.optString("body"));
+                }
                 else if (choice == 2) copyText(message.optString("body"), true);
                 else {
                     JSONObject chat = conversations.optJSONObject(selectedChat);
@@ -2662,6 +2769,26 @@ public final class MainActivity extends Activity {
 
     private void conversationOptions(JSONObject chat) {
         LinearLayout content = sheet("Conversation options");
+        content.setTag(LOCALIZED_ACTIONS);
+        if (!senderOf(chat).isBlank()) {
+            boolean privateChat = isPrivate(chat);
+            actionTile(content, privateChat ? "Remove from Private" : "Move to Private", null, () -> {
+                glassDialog.dismiss();
+                String sender = senderOf(chat);
+                Runnable change = () -> {
+                    PrivateSenders.set(this, sender, !privateChat);
+                    if (!privateChat) {
+                        SmsNotifications.cancel(this, sender);
+                        back();
+                    } else {
+                        unlockedPrivateSender = null;
+                        render();
+                    }
+                };
+                if (privateChat) change.run();
+                else authenticatePrivate(change);
+            });
+        }
         actionTile(content, "Conversation wallpaper", "Choose a photo or theme", () -> {
             glassDialog.dismiss();
             wallpapers();
@@ -2916,6 +3043,7 @@ public final class MainActivity extends Activity {
         var entries = new java.util.ArrayList<TrashEntry>();
         for (int i = 0; i < conversations.length(); i++) {
             JSONObject chat = conversations.optJSONObject(i);
+            if (isPrivate(chat)) continue;
             if (deleted(chat) && !inTrash(chat, cutoff)) continue;
             if (inTrash(chat, cutoff)) entries.add(new TrashEntry(chat, null));
             JSONArray messages = chat.optJSONArray("messages");
@@ -3404,6 +3532,7 @@ public final class MainActivity extends Activity {
         var entries = ScheduledSms.entries(this);
         if (entries.isEmpty()) section(content, "No scheduled texts");
         for (ScheduledSms.Entry entry : entries) {
+            if (PrivateSenders.contains(this, entry.number())) continue;
             String time = java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(entry.when()));
             actionTile(content, entry.number(), (entry.failed() ? "Could not send" : time) + " · " + entry.body(), () ->
                 new android.app.AlertDialog.Builder(this).setTitle(entry.failed() ? "Remove failed SMS?" : "Cancel scheduled SMS?")
@@ -3512,14 +3641,46 @@ public final class MainActivity extends Activity {
         } catch (SecurityException error) { toast("Could not read the selected contact"); }
     }
 
+    private void translateMessage(String text) {
+        if (text.isBlank()) { toast("No text to translate"); return; }
+        try {
+            var translator = getPackageManager().getApplicationInfo("com.coloros.translate", 0);
+            int systemFlags = android.content.pm.ApplicationInfo.FLAG_SYSTEM |
+                android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP;
+            Intent process = new Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain")
+                .setPackage(translator.packageName).putExtra(Intent.EXTRA_PROCESS_TEXT, text)
+                .putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true);
+            if (process.resolveActivity(getPackageManager()) != null) {
+                startActivity((translator.flags & systemFlags) != 0 ? process :
+                    Intent.createChooser(process, "Translate message"));
+                return;
+            }
+        } catch (PackageManager.NameNotFoundException | android.content.ActivityNotFoundException | SecurityException unavailable) {
+            // Other devices can offer translation through their text selection menu.
+        }
+        LinearLayout content = sheet("Translate message");
+        aboutFeature(content, "Device translation", "Select the message text and choose Translate if your device offers it.");
+        TextView message = label(text, 16, ink, false);
+        message.setTextIsSelectable(true);
+        content.addView(message, new LinearLayout.LayoutParams(-1, -2));
+        showSheet(content);
+    }
+
+    private int conversationWallpaper(JSONObject chat) {
+        int style = chat.optInt("wallpaper", -1);
+        return style > SeasonalThemes.WINTER && style != LunarNewYear.SCENE ? 1 : style;
+    }
+
     private void wallpapers() {
         JSONObject chat = conversations.optJSONObject(selectedChat);
         LinearLayout content = sheet("Conversation wallpaper");
-        cards(content, WALLPAPERS, 0, chat.optInt("wallpaper", -1), style -> {
+        content.setTag(LOCALIZED_ACTIONS);
+        java.util.function.IntConsumer chooseWallpaper = style -> {
             setChatWallpaper(chat, style, "");
             glassDialog.dismiss();
             render();
-        });
+        };
+        cards(content, WALLPAPERS, 0, conversationWallpaper(chat), chooseWallpaper);
         actionTile(content, "Follow app theme", "Use the active theme’s wallpaper", () -> {
             setChatWallpaper(chat, -1, "");
             glassDialog.dismiss();
@@ -3549,16 +3710,25 @@ public final class MainActivity extends Activity {
         LinearLayout content = scrollBody();
         ((ScrollView) content.getParent()).setId(android.R.id.list);
         activeThemePreview(content);
-        if (festival >= 0) actionTile(content, "End festival theme", "Return to your featured theme", () ->
-            applyTheme(prefs.getInt("featuredScene", 1)));
         section(content, "Featured themes");
         cards(content, WALLPAPERS, 0, scene, this::applyTheme);
         section(content, "Seasonal themes");
         for (int start = SeasonalThemes.FIRST; start <= SeasonalThemes.WINTER; start += 3) {
-            String[] names = new String[3];
-            for (int offset = 0; offset < names.length; offset++) names[offset] = SeasonalThemes.art(start + offset).name();
-            cards(content, names, start, scene, this::applyTheme);
+            String[] seasons = new String[3];
+            for (int offset = 0; offset < seasons.length; offset++) seasons[offset] = SeasonalThemes.art(start + offset).name();
+            cards(content, seasons, start, scene, this::applyTheme);
         }
+        festivalGallery(content);
+        section(content, "International festivals");
+        cards(content, new String[]{LunarNewYear.ART.name()}, LunarNewYear.SCENE, scene, this::applyTheme);
+        if (festival >= 0 || scene == LunarNewYear.SCENE) {
+            actionTile(content, "End festival theme", "Return to your featured theme", () ->
+                applyTheme(FestivalReceiver.featuredScene(prefs)));
+        }
+        themeOptions(content);
+    }
+
+    private void festivalGallery(LinearLayout content) {
         section(content, "Festival themes");
         cards(content, new String[]{"Diwali", "Christmas", "Halloween"},
             new int[]{FestivalCalendar.DIWALI, FestivalCalendar.CHRISTMAS, FestivalCalendar.HALLOWEEN},
@@ -3572,7 +3742,9 @@ public final class MainActivity extends Activity {
                 else if (style == navaratri) navaratriThemes();
                 else applyTheme(style);
             });
+    }
 
+    private void themeOptions(LinearLayout content) {
         section(content, "Theme options");
         LinearLayout options = column();
         options.setTag(SETTINGS_GRID);
@@ -3630,6 +3802,7 @@ public final class MainActivity extends Activity {
 
     private void automaticThemes() {
         LinearLayout content = sheet("Automatic Themes");
+        content.setTag(LOCALIZED_ACTIONS);
         actionTile(content, "Automatic festivals", enabled("autoFestival", true), () -> changeAutomatic("autoFestival", true));
         actionTile(content, "Automatic seasons", enabled("autoSeason", false), () -> changeAutomatic("autoSeason", false));
         actionTile(content, "Animated theme effects", enabled("animation", true), () -> changeAutomatic("animation", true));
@@ -3692,9 +3865,9 @@ public final class MainActivity extends Activity {
         caption.setPadding(dp(16), 0, dp(16), dp(14));
         String captionText = SeasonalThemes.includes(scene) ? SeasonalThemes.INDIC_NAMES[scene - SeasonalThemes.FIRST]
             : festival >= 0 && scene >= NewFestival.NAVARATRI ? NewFestival.navaratriCaption(scene) : "Active theme";
-        caption.addView(label(captionText, 12, Color.WHITE, false));
+        caption.addView(label(ui(captionText), 12, Color.WHITE, false));
         String label = scene < WALLPAPERS.length ? WALLPAPERS[scene] : festivalName(scene);
-        caption.addView(label(label, 23, Color.WHITE, true));
+        caption.addView(label(ui(label), 23, Color.WHITE, true));
         preview.addView(caption, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         content.addView(preview, new LinearLayout.LayoutParams(-1, dp(144)));
     }
@@ -3713,7 +3886,15 @@ public final class MainActivity extends Activity {
         render();
         if (themeScroll != null && scrollPosition > 0) {
             ScrollView updated = page.findViewById(android.R.id.list);
-            if (updated != null) updated.post(() -> updated.scrollTo(0, scrollPosition));
+            if (updated != null) {
+                updated.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+                    @Override public boolean onPreDraw() {
+                        updated.getViewTreeObserver().removeOnPreDrawListener(this);
+                        updated.scrollTo(0, scrollPosition);
+                        return true;
+                    }
+                });
+            }
         }
     }
 
@@ -3732,13 +3913,14 @@ public final class MainActivity extends Activity {
             FrameLayout card = new FrameLayout(this);
             card.setBackground(shape(panel, 19));
             card.setClipToOutline(true);
-            card.addView(new Landscape(this, style, !dark, !SeasonalThemes.hasArt(style) && motion(), false, false, background == Color.BLACK), new FrameLayout.LayoutParams(-1, -1));
+            card.addView(new Landscape(this, style, !dark, !SeasonalThemes.hasArt(style) && motion(), false, false,
+                background == Color.BLACK), new FrameLayout.LayoutParams(-1, -1));
             if ("Navaratri · Nine days".equals(names[i])) {
                 FrameLayout.LayoutParams seal = new FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER);
                 seal.bottomMargin = dp(20);
                 card.addView(artworkIcon(NewFestival.art(style).icon()), seal);
             }
-            TextView name = label(names[i] + (style == selected ? " ✓" : ""), 11,
+            TextView name = label(ui(names[i]) + (style == selected ? " ✓" : ""), 11,
                 dark ? Color.WHITE : color((NewFestival.customArt(style) ? NewFestival.art(style).ink() : LIGHT_INKS[style])), true);
             name.setGravity(Gravity.CENTER);
             name.setBackgroundColor(dark ? color("#DF170E29") : alpha(color((NewFestival.customArt(style) ? NewFestival.art(style).paper() : LIGHT_PAPERS[style])), 245));
@@ -3761,11 +3943,201 @@ public final class MainActivity extends Activity {
         actionTile(content, "Fonts", prefs.getString("font", "System"), this::fontPicker);
         actionTile(content, "App icon", ICON_NAMES[activeIcon()], this::iconPicker);
         actionTile(content, "App lock", enabled("lock", false), this::appLockSettings);
+        actionTile(content, "Pixel Shield", "Spam detection and blocked senders", this::pixelShieldSettings);
+        if (indiaIdentity) actionTile(content, "SMS Security & TRAI India", "Pixel Identity and sender headers", this::pixelIdentitySettings);
+        actionTile(content, "App language", null, this::appLanguage);
         actionTile(content, "Scheduled SMS", "View or cancel scheduled texts", this::scheduledMessages);
         actionTile(content, "Recently deleted", "Restore within 30 days", this::recentlyDeleted);
         actionTile(content, "About Pixel SMS", "Pixel SMS for Android", this::about);
 
         actionTile(content, "Quick Settings", "One-tap controls", this::quickSettings);
+    }
+
+    private String ui(String text) {
+        return AppLanguage.text(languageColumn, text);
+    }
+
+    private void appLanguage() {
+        LinearLayout content = sheet("App language");
+        content.setTag(LOCALIZED_ACTIONS);
+        String current = prefs.getString(AppLanguage.KEY, "");
+        for (int i = 0; i < AppLanguage.CODES.length; i++) {
+            String code = AppLanguage.CODES[i];
+            actionTile(content, AppLanguage.NAMES[i], current.equals(code) ? "✓" : null, () -> {
+                prefs.edit().putString(AppLanguage.KEY, code).apply();
+                glassDialog.dismiss();
+                render();
+            });
+        }
+        showSheet(content);
+    }
+
+    private String senderDisplayName(JSONObject chat) {
+        if (indiaIdentity && deviceChat(chat) && prefs.getBoolean(PixelIdentity.ENABLED, true) &&
+                prefs.getBoolean(PixelIdentity.BUSINESS_NAMES, true)) {
+            PixelIdentity.Business business = PixelIdentity.business(PixelIdentity.parse(chat.optString("rawAddress")));
+            if (business != null) return business.name();
+        }
+        return chat.optString("name");
+    }
+
+    private void addPixelIdentity(LinearLayout row, JSONObject chat) {
+        if (!indiaIdentity || chat == null || !deviceChat(chat) || !prefs.getBoolean(PixelIdentity.ENABLED, true)) return;
+        PixelIdentity.Header header = PixelIdentity.parse(chat.optString("rawAddress"));
+        if (header == null) return;
+        PixelIdentity.Category category = prefs.getBoolean(PixelIdentity.CATEGORIES, true) ? header.category() : null;
+        int tone = androidx.core.graphics.ColorUtils.blendARGB(ink, category == null ? accent : category.color, .35f);
+        View badge = new View(this) {
+            private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+            @Override protected void onDraw(android.graphics.Canvas canvas) {
+                super.onDraw(canvas);
+                float x = dp(11);
+                float y = getHeight() / 2f;
+                paint.setColor(tone);
+                paint.setStrokeWidth(dp(2));
+                paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+                canvas.drawLine(x - dp(4), y, x - dp(1), y + dp(3), paint);
+                canvas.drawLine(x - dp(1), y + dp(3), x + dp(5), y - dp(3), paint);
+            }
+        };
+        GradientDrawable bubble = glass(12, false);
+        bubble.setStroke(dp(1), alpha(tone, 160));
+        badge.setBackground(new android.graphics.drawable.InsetDrawable(bubble, dp(1), dp(2), dp(11), dp(2)));
+        badge.setContentDescription("Recognized Indian SMS header" + (category == null ? "" : ", " + ui(category.label)));
+        LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(dp(32), dp(24));
+        placement.leftMargin = dp(3);
+        row.addView(badge, placement);
+        click(badge, () -> pixelIdentityDetails(header));
+    }
+
+    private void pixelIdentityDetails(PixelIdentity.Header header) {
+        LinearLayout content = sheet("Pixel Identity");
+        aboutFeature(content, "Indian SMS header recognized", "Pixel Identity recognized the header format. Check sender registration in TRAI’s portal.");
+        PixelIdentity.Business business = prefs.getBoolean(PixelIdentity.BUSINESS_NAMES, true) ? PixelIdentity.business(header) : null;
+        if (business != null) aboutFeature(content, "Organization", business.name());
+        aboutFeature(content, "Sender header", header.original());
+        aboutFeature(content, "Header ID", header.id());
+        if (prefs.getBoolean(PixelIdentity.CATEGORIES, true)) {
+            aboutFeature(content, "Message category", header.category() == null ? "No category suffix" : header.category().label);
+        }
+        aboutFeature(content, "Originating telecom operator", header.operator());
+        aboutFeature(content, "Originating service area", header.area());
+        aboutFeature(content, "Detection method", "On-device header parsing");
+        aboutFeature(content, "Message safety", "A registered sender identity does not guarantee that a message or link is safe.");
+        actionTile(content, "Learn more about TRAI", null, () -> replaceIdentitySheet(this::traiHeaderGuide));
+        actionTile(content, "Open Header Information Portal", null, () -> openTraiResource(PixelIdentity.PORTAL));
+        if (business != null) actionTile(content, "View sender ID source", null, () -> openTraiResource(business.source()));
+        showSheet(content);
+    }
+
+    private void pixelShieldSettings() {
+        LinearLayout content = sheet("Pixel Shield");
+        content.setTag(LOCALIZED_ACTIONS);
+        quickSettingTile(content, "Automatic spam detection", SpamDetection.ENABLED, SpamDetection.DEFAULT_ENABLED);
+        actionTile(content, "Spam & blocked", "Review filtered conversations and blocked senders",
+            () -> replaceIdentitySheet(() -> openOrganizedInbox(true)));
+        showSheet(content);
+    }
+
+    private void pixelIdentitySettings() {
+        LinearLayout content = sheet("SMS Security & TRAI India");
+        content.setTag(LOCALIZED_ACTIONS);
+        aboutFeature(content, "Pixel Identity", "Know who’s messaging you. Read Indian SMS header details on your phone.");
+        quickSettingTile(content, "Enable Pixel Identity", PixelIdentity.ENABLED, true);
+        quickSettingTile(content, "Show message categories", PixelIdentity.CATEGORIES, true);
+        quickSettingTile(content, "Recognize business names", PixelIdentity.BUSINESS_NAMES, true);
+        actionTile(content, "Understanding TRAI headers", "Learn how Indian SMS identification works", () -> replaceIdentitySheet(this::traiHeaderGuide));
+        actionTile(content, "Sender identity database", "Version, source and availability", () -> replaceIdentitySheet(this::pixelIdentityDatabase));
+        actionTile(content, "Check for database updates", "Open the live TRAI directory", () -> openTraiResource(PixelIdentity.PORTAL));
+        actionTile(content, "Privacy and security", null, () -> replaceIdentitySheet(this::pixelIdentityPrivacy));
+        actionTile(content, "Official TRAI resources", null, () -> replaceIdentitySheet(this::traiResources));
+        showSheet(content);
+    }
+
+    private void traiHeaderGuide() {
+        LinearLayout content = sheet("Understanding TRAI headers");
+        LinearLayout example = column();
+        example.setPadding(dp(16), dp(12), dp(16), dp(14));
+        example.setBackground(glass(22, false));
+        example.addView(label("Example sender header", 13, muted, false));
+        TextView sample = label("AD-ABCDEF-T", 24, ink, true);
+        sample.setPadding(0, dp(4), 0, dp(8));
+        example.addView(sample);
+        traiGuideRow(example, "A", "Originating operator", "Airtel in this example.", accent);
+        traiGuideRow(example, "D", "Originating service area", "Delhi in this example.", accent);
+        traiGuideRow(example, "ABCDEF", "Sender ID", "Use this part to look up the organization in TRAI’s directory.", accent);
+        traiGuideRow(example, "-T", "Category suffix", "This example is transactional. Some headers have no suffix.", accent);
+        content.addView(example, new LinearLayout.LayoutParams(-1, -2));
+        TextView categories = label("Message categories", 18, ink, true);
+        categories.setPadding(0, dp(18), 0, dp(4));
+        content.addView(categories);
+        for (PixelIdentity.Category category : PixelIdentity.Category.values()) {
+            LinearLayout card = column();
+            card.setPadding(dp(12), dp(4), dp(12), dp(4));
+            card.setBackground(glass(16, false));
+            traiGuideRow(card, "-" + category.suffix, category.label, category.description, category.color);
+            LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(-1, -2);
+            placement.topMargin = dp(6);
+            content.addView(card, placement);
+        }
+        aboutFeature(content, "Check the sender", "Registration can help you identify the organization. Check links and requests independently.");
+        actionTile(content, "Official TRAI resources", null, () -> replaceIdentitySheet(this::traiResources));
+        showSheet(content);
+    }
+
+    private void traiGuideRow(LinearLayout parent, String code, String title, String description, int tone) {
+        LinearLayout entry = row();
+        entry.setPadding(0, dp(6), 0, dp(6));
+        TextView symbol = label(code, 13, androidx.core.graphics.ColorUtils.blendARGB(ink, tone, .35f), true);
+        symbol.setGravity(Gravity.CENTER);
+        symbol.setBackground(glass(11, false));
+        entry.addView(symbol, new LinearLayout.LayoutParams(dp(64), dp(34)));
+        LinearLayout text = column();
+        text.setPadding(dp(10), 0, 0, 0);
+        text.addView(label(title, 15, ink, true));
+        text.addView(label(description, 13, muted, false));
+        entry.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
+        parent.addView(entry, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private void pixelIdentityDatabase() {
+        LinearLayout content = sheet("Sender identity database");
+        aboutFeature(content, "Built-in sender names", "HDFC Bank, Kotak Mahindra Bank, Paytm and TRAI");
+        aboutFeature(content, "Source", "Published sender IDs. Each match links to its source.");
+        aboutFeature(content, "TRAI directory", "Full directory available through the official portal.");
+        actionTile(content, "Open Header Information Portal", null, () -> openTraiResource(PixelIdentity.PORTAL));
+        showSheet(content);
+    }
+
+    private void pixelIdentityPrivacy() {
+        LinearLayout content = sheet("Privacy and security");
+        aboutFeature(content, "On-device recognition", "Pixel Identity reads the SMS sender header locally. It sends no headers or message content and uses no analytics.");
+        aboutFeature(content, "Official resources", "Links open in your browser. Pixel SMS does not fill in your sender header or message.");
+        aboutFeature(content, "Sender identity and scams", "Header information and scam warnings serve different purposes. Check suspicious links through a source you already trust.");
+        showSheet(content);
+    }
+
+    private void traiResources() {
+        LinearLayout content = sheet("Official TRAI resources");
+        actionTile(content, "TRAI India", null, () -> openTraiResource(PixelIdentity.TRAI));
+        actionTile(content, "Header Information Portal", null, () -> openTraiResource(PixelIdentity.PORTAL));
+        actionTile(content, "Registered SMS headers database", null, () -> openTraiResource(PixelIdentity.DIRECTORY));
+        actionTile(content, "Report spam and unwanted messages", null, () -> openTraiResource(PixelIdentity.REPORT));
+        showSheet(content);
+    }
+
+    private void replaceIdentitySheet(Runnable open) {
+        glassDialog.dismiss();
+        open.run();
+    }
+
+    private void openTraiResource(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (android.content.ActivityNotFoundException unavailable) {
+            toast("No browser available");
+        }
     }
 
     private void quickSettings() {
@@ -3788,7 +4160,7 @@ public final class MainActivity extends Activity {
             boolean on = !prefs.getBoolean(key, fallback);
             prefs.edit().putBoolean(key, on).apply();
             tile.setActivated(on);
-            status.setText(enabled(key, fallback));
+            status.setText(ui(enabled(key, fallback)));
             if ("secure".equals(key)) {
                 updateScreenPrivacy();
                 android.view.Window window = glassDialog.getWindow();
@@ -4124,6 +4496,7 @@ public final class MainActivity extends Activity {
 
     private void menu(String title, String[] options, int selected, java.util.function.IntConsumer change) {
         LinearLayout content = sheet(title);
+        content.setTag(LOCALIZED_ACTIONS);
         for (int index = 0; index < options.length; index++) {
             int value = index;
             actionTile(content, options[index], index == selected ? "Selected" : null, () -> {
@@ -4139,7 +4512,7 @@ public final class MainActivity extends Activity {
         content.setPadding(dp(14), dp(8), dp(14), dp(10));
         content.setFocusableInTouchMode(true);
         LinearLayout heading = row();
-        TextView text = label(title, 22, ink, true);
+        TextView text = label(ui(title), 22, ink, true);
         text.setPadding(dp(7), 0, 0, 0);
         heading.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
         heading.addView(iconButton("close", "Close options", () -> glassDialog.dismiss()));
@@ -4174,7 +4547,8 @@ public final class MainActivity extends Activity {
         glassDialog.setContentView(surface);
         glassDialog.setCanceledOnTouchOutside(true);
         android.view.Window window = glassDialog.getWindow();
-        if (prefs.getBoolean("secure", false) || prefs.getBoolean("lock", false)) {
+        if (prefs.getBoolean("secure", false) || prefs.getBoolean("lock", false) ||
+                privateFolderShowing || unlockedPrivateSender != null) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         }
         window.setBackgroundDrawableResource(android.R.color.transparent);
@@ -4201,7 +4575,7 @@ public final class MainActivity extends Activity {
     private void heading(String title, String subtitle) {
         LinearLayout wrap = column();
         wrap.setPadding(dp(22), dp(11), dp(22), dp(12));
-        wrap.addView(label(title, 28, ink, true));
+        wrap.addView(label(ui(title), 28, ink, true));
         if (subtitle != null) wrap.addView(label(subtitle, 13, muted, false));
         page.addView(wrap);
     }
@@ -4217,7 +4591,7 @@ public final class MainActivity extends Activity {
     }
 
     private void section(LinearLayout content, String title) {
-        TextView text = label(title, 18, ink, true);
+        TextView text = label(ui(title), 18, ink, true);
         text.setPadding(0, dp(15), 0, dp(9));
         content.addView(text);
     }
@@ -4258,7 +4632,8 @@ public final class MainActivity extends Activity {
         art.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         int artSize = dp(artwork == 0 ? 29 : 54);
         tile.addView(art, new LinearLayout.LayoutParams(artSize, artSize));
-        TextView name = label(title, 14, selected ? color("#231127") : ink, true);
+        boolean localized = settingsTile || content.getTag() == LOCALIZED_ACTIONS;
+        TextView name = label(localized ? ui(title) : title, 14, selected ? color("#231127") : ink, true);
         name.setGravity(Gravity.CENTER);
         name.setPadding(0, dp(4), 0, 0);
         if (settingsTile) {
@@ -4267,7 +4642,7 @@ public final class MainActivity extends Activity {
         }
         tile.addView(name, new LinearLayout.LayoutParams(-1, -2));
         if (detail != null) {
-            TextView state = label(detail, 11, selected ? color("#453044") : muted, false);
+            TextView state = label(localized ? ui(detail) : detail, 11, selected ? color("#453044") : muted, false);
             state.setGravity(Gravity.CENTER);
             if (settingsTile) {
                 state.setMaxLines(2);
@@ -4316,7 +4691,7 @@ public final class MainActivity extends Activity {
     }
 
     private TextView pill(String text, boolean active) {
-        TextView view = label(text, 13, ink, active);
+        TextView view = label(ui(text), 13, ink, active);
         view.setGravity(Gravity.CENTER);
         styleChip(view, active);
         return view;
@@ -4336,7 +4711,7 @@ public final class MainActivity extends Activity {
         FrameLayout button = new FrameLayout(this);
         button.setLayoutParams(new LinearLayout.LayoutParams(dp(46), dp(46)));
         button.setBackground(glass(active ? 24 : 23, active));
-        button.setContentDescription(description);
+        button.setContentDescription(ui(description));
         int size = active ? dp(33) : dp(30);
         button.addView(decoratedGlyph(icon, active ? color("#231127") : ink),
             new FrameLayout.LayoutParams(size, size, Gravity.CENTER));
@@ -4423,7 +4798,7 @@ public final class MainActivity extends Activity {
     private EditText input(String hint) {
         EditText field = new androidx.emoji2.widget.EmojiEditText(this);
         field.setSingleLine();
-        field.setHint(hint);
+        field.setHint(ui(hint));
         field.setTextColor(ink);
         field.setHintTextColor(muted);
         field.setTypeface(face);
@@ -4479,7 +4854,7 @@ public final class MainActivity extends Activity {
 
     private String enabled(String key, boolean fallback) { return prefs.getBoolean(key, fallback) ? "On" : "Off"; }
 
-    private void toast(String text) { Toast.makeText(this, text, Toast.LENGTH_SHORT).show(); }
+    private void toast(String text) { Toast.makeText(this, ui(text), Toast.LENGTH_SHORT).show(); }
 
     @android.annotation.SuppressLint("GestureBackNavigation")
     @Override public void onBackPressed() { back(); }
@@ -4491,6 +4866,7 @@ public final class MainActivity extends Activity {
             hideKeyboard();
             if (selectedChat >= 0) {
                 selectedChat = -1;
+                unlockedPrivateSender = null;
                 draftText = "";
                 if (!attachment.isEmpty()) new File(getFilesDir(), attachment).delete();
                 attachment = "";

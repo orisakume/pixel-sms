@@ -130,7 +130,7 @@ final class SmsNotifications {
     }
 
     static void post(Context context, String sender, String body, long arrival) {
-        if (BlockedSenders.contains(context, sender)) return;
+        if (BlockedSenders.contains(context, sender) || PrivateSenders.contains(context, sender)) return;
         boolean locked = context.getSharedPreferences("pixel", Context.MODE_PRIVATE).getBoolean("lock", false);
         boolean candidate = SpamDetection.available(context, sender) && SpamDetection.matches(body);
         ContactProfile contact = !locked || candidate ? contactProfile(context, sender) : null;

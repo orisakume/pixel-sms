@@ -77,6 +77,8 @@ public final class PixelQaInstrumentation extends Instrumentation {
             else {
                 if (testKeyboard) exerciseVisibleKeyboard();
                 exerciseCopyOtpFromChat();
+                runChecked(this::exercisePixelIdentity);
+                runChecked(this::exercisePrivateVisibility);
                 runChecked(this::exerciseUi);
                 if (testCarrierTrash) exerciseCarrierTrashProvider();
                 if (testMotionTiming) exerciseMotionTiming();
@@ -207,6 +209,72 @@ public final class PixelQaInstrumentation extends Instrumentation {
             }
         });
         report.append("Chat OTP copy puts only the code on the clipboard.\n");
+    }
+
+    private void exercisePixelIdentity() {
+        for (PixelIdentity.Category category : PixelIdentity.Category.values()) {
+            String address = "AD-ZZZ999-" + category.suffix;
+            var header = PixelIdentity.parse(address);
+            expect(header != null && address.equals(header.original()) && "ZZZ999".equals(header.id()) &&
+                "Airtel".equals(header.operator()) && "Delhi".equals(header.area()) && header.category() == category,
+                "Pixel Identity did not decode the sender header");
+        }
+        expect(PixelIdentity.parse("+12025550196") == null && PixelIdentity.parse("XX-ZZZ999-T") == null,
+            "Pixel Identity accepted an ordinary number or invalid prefix");
+        expect(PixelIdentity.parse("AD-ZZZ999").category() == null, "Pixel Identity guessed a missing category");
+        expect("HDFC Bank".equals(PixelIdentity.business(PixelIdentity.parse("AD-HDFCBN-S")).name()) &&
+            "Kotak Mahindra Bank".equals(PixelIdentity.business(PixelIdentity.parse("VD-KOTAKB")).name()) &&
+            "Paytm".equals(PixelIdentity.business(PixelIdentity.parse("JD-IPAYTM")).name()) &&
+            PixelIdentity.business(PixelIdentity.parse("AD-HDFCBX-S")) == null,
+            "Pixel Identity business names must match exact published sender IDs");
+        int previousTab = (int) get(activity, "tab");
+        render(3);
+        clickLabel("Pixel Shield");
+        var shield = (android.app.Dialog) get(activity, "glassDialog");
+        expect(hasLabel(shield.getWindow().getDecorView(), "Automatic spam detection") &&
+            !hasLabel(shield.getWindow().getDecorView(), "SMS Security & TRAI India"), "Pixel Shield still contains TRAI settings");
+        shield.dismiss();
+        if (PixelIdentity.availableInRegion(context)) clickLabel("SMS Security & TRAI India");
+        else {
+            expect(!hasLabel((View) get(activity, "root"), "SMS Security & TRAI India"),
+                "TRAI settings should be hidden outside India");
+            invoke("pixelIdentitySettings");
+        }
+        clickDialogLabel("Understanding TRAI headers");
+        var guide = (android.app.Dialog) get(activity, "glassDialog");
+        View page = guide.getWindow().getDecorView();
+        expect(hasLabel(page, "AD-ABCDEF-T") && hasLabel(page, "Sender ID") &&
+            hasLabel(page, "-G") && hasLabel(page, "Government"), "TRAI guide sections did not appear");
+        guide.dismiss();
+        render(previousTab);
+        report.append("Pixel Identity decoded all four categories. Separate Pixel Shield and TRAI settings opened the expected pages.\n");
+    }
+
+    private void exercisePrivateVisibility() {
+        String sender = "+12025550173";
+        Object saved = get(activity, "conversations");
+        int tab = (int) get(activity, "tab");
+        try {
+            JSONObject chat = chat("Private QA", "Hidden fixture", "SMS", "Personal", false).put("number", sender);
+            set(activity, "conversations", new JSONArray().put(chat));
+            PrivateSenders.set(context, sender, true);
+            render(0);
+            expect(!hasLabel((View) get(activity, "root"), "Private QA"), "Private sender leaked into Inbox");
+            render(1);
+            expect(!hasLabel((View) get(activity, "root"), "Private QA"), "Private sender leaked into People");
+            set(activity, "selectedChat", 0);
+            render(0);
+            expect((int) get(activity, "selectedChat") == -1, "Private sender opened without authentication");
+            PrivateSenders.set(context, sender, false);
+            expect(!PrivateSenders.contains(context, sender), "Private sender could not be removed");
+            report.append("Private conversation hidden from Inbox and People, and blocked from unauthenticated rendering.\n");
+        } catch (org.json.JSONException invalid) {
+            throw new AssertionError(invalid);
+        } finally {
+            PrivateSenders.set(context, sender, false);
+            set(activity, "conversations", saved);
+            render(tab);
+        }
     }
 
     private void exerciseScheduledSms() {
@@ -571,6 +639,8 @@ public final class PixelQaInstrumentation extends Instrumentation {
         }
         render(2);
         View themePage = (View) get(activity, "root");
+        expect(hasLabel(themePage, "Spring Bloom") || hasLabel(themePage, "Spring Bloom ✓"),
+            "Seasonal themes should appear directly on the Themes page");
         clickLabel(hasLabel(themePage, "Navaratri · Nine days ✓") ? "Navaratri · Nine days ✓" : "Navaratri · Nine days");
         var picker = (android.app.Dialog) get(activity, "glassDialog");
         for (int day = 0; day < 9; day++) {
@@ -598,6 +668,10 @@ public final class PixelQaInstrumentation extends Instrumentation {
                 "Manual override did not take priority");
             var restored = context.getSharedPreferences("seasonal_calendar_qa", Context.MODE_PRIVATE);
             expect(restored.getBoolean("autoSeason", false), "Seasonal setting did not persist");
+            automatic.edit().putInt("scene", 30).putInt("featuredScene", 30)
+                .putBoolean("autoSeason", false).putBoolean("autoFestival", false).commit();
+            expect(FestivalReceiver.scene(automatic, LocalDate.of(2027, 12, 25)) == 1,
+                "Removed featured theme did not fall back to Mountain");
         } finally { automatic.edit().clear().commit(); }
         report.append("Festival dates, automatic mode and manual override.\n");
     }
@@ -746,13 +820,17 @@ public final class PixelQaInstrumentation extends Instrumentation {
         expect(!SpamDetection.matches(scam + " Your OTP is 483921"), "An OTP was flagged as spam");
         Object saved = get(activity, "conversations");
         int filter = (int) get(activity, "filter");
-        boolean wasEnabled = prefs.getBoolean(SpamDetection.ENABLED, false);
+        boolean hadPreference = prefs.contains(SpamDetection.ENABLED);
+        boolean wasEnabled = SpamDetection.enabled(context);
         try {
+            prefs.edit().remove(SpamDetection.ENABLED).apply();
+            expect(SpamDetection.enabled(context), "Spam detection should default to on");
             JSONObject chat = chat(sender, scam, "SMS", "Personal", false)
                 .put("device", true).put("threadKey", "qa-spam-thread").put("number", sender).put("rawAddress", sender);
             set(activity, "conversations", new JSONArray().put(chat));
             set(activity, "filter", 0);
             prefs.edit().putBoolean(SpamDetection.ENABLED, false).apply();
+            expect(!SpamDetection.enabled(context), "Saved spam detection opt-out was ignored");
             render(0);
             expect(hasLabel((View) get(activity, "root"), sender), "Opt-out hid a sender");
             if (context.checkSelfPermission(android.Manifest.permission.READ_CONTACTS)
@@ -766,13 +844,14 @@ public final class PixelQaInstrumentation extends Instrumentation {
             invoke("conversationOptions", new Class<?>[]{JSONObject.class}, chat);
             clickDialogLabel("Not spam");
             expect(hasLabel((View) get(activity, "root"), sender), "Not spam did not restore the sender");
-            report.append("Opt-in spam detection, scam classification, OTP exemption and Not spam restoration.\n");
+            report.append("Default-on spam detection, saved opt-out, scam classification, OTP exemption and Not spam restoration.\n");
         } catch (org.json.JSONException error) {
             throw new AssertionError(error);
         } finally {
             context.getSharedPreferences("trusted_sms", Context.MODE_PRIVATE).edit()
                 .remove(BlockedSenders.key(sender)).apply();
-            prefs.edit().putBoolean(SpamDetection.ENABLED, wasEnabled).apply();
+            if (hadPreference) prefs.edit().putBoolean(SpamDetection.ENABLED, wasEnabled).apply();
+            else prefs.edit().remove(SpamDetection.ENABLED).apply();
             set(activity, "conversations", saved);
             set(activity, "filter", filter);
             render(0);

@@ -92,7 +92,7 @@ final class Landscape extends View {
         };
         this.preserveAspect = preserveAspect;
         this.particlesOnly = particlesOnly;
-        this.style = Math.max(0, Math.min(style, SeasonalThemes.WINTER));
+        this.style = style == LunarNewYear.SCENE || style >= 0 && style <= SeasonalThemes.WINTER ? style : 1;
         this.daylight = daylight;
         this.motion = motion && android.animation.ValueAnimator.areAnimatorsEnabled();
         nightSky = this.motion && this.style <= 1 ? new NightSkyMotion(this.style, daylight, started) : null;
@@ -111,7 +111,7 @@ final class Landscape extends View {
         if (!particlesOnly && !photoDrawn) drawBackdrop(canvas);
         long now = SystemClock.uptimeMillis();
         float seconds = (now - started) / 1000f;
-        boolean hasParticles = style >= 2 && style != FestivalCalendar.CHRISTMAS;
+        boolean hasParticles = style >= 2 && style != FestivalCalendar.CHRISTMAS && style != LunarNewYear.SCENE;
         if (hasParticles && motion) {
             if (SeasonalThemes.includes(style)) SeasonalMotion.draw(canvas, paint, style, seconds);
             else if (NewFestival.includes(style)) FestivalScenes.motion(canvas, paint, style, seconds);
@@ -217,6 +217,10 @@ final class Landscape extends View {
     }
 
     private void drawScene(Canvas canvas) {
+        if (style == LunarNewYear.SCENE) {
+            LunarNewYear.backdrop(canvas, paint, daylight);
+            return;
+        }
         if (SeasonalThemes.hasArt(style)) {
             canvas.drawColor(daylight ? 0xffedf4e9 : 0xff121b17);
             return;

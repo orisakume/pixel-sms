@@ -31,8 +31,11 @@ final class NewFestival {
     }
 
     static boolean includes(int scene) { return scene >= HOLI && scene < HOLI + ART.length; }
-    static boolean customArt(int scene) { return includes(scene) || SeasonalThemes.hasArt(scene); }
+    static boolean customArt(int scene) { return includes(scene) || SeasonalThemes.hasArt(scene) || scene == LunarNewYear.SCENE; }
 
     static int count() { return ART.length; }
-    static Art art(int scene) { return SeasonalThemes.hasArt(scene) ? SeasonalThemes.art(scene) : ART[scene - HOLI]; }
+    static Art art(int scene) {
+        if (scene == LunarNewYear.SCENE) return LunarNewYear.ART;
+        return SeasonalThemes.hasArt(scene) ? SeasonalThemes.art(scene) : ART[scene - HOLI];
+    }
 }

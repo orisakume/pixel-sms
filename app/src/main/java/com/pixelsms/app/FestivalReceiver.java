@@ -27,7 +27,7 @@ public final class FestivalReceiver extends BroadcastReceiver {
 
     static int scene(SharedPreferences prefs, LocalDate day) {
         int manual = prefs.getInt("scene", 1);
-        if (manual < 0 || manual > SeasonalThemes.WINTER) manual = prefs.getInt("featuredScene", 1);
+        if (manual != LunarNewYear.SCENE && (manual < 0 || manual > SeasonalThemes.WINTER)) manual = featuredScene(prefs);
         if (day.toString().equals(prefs.getString("festivalOverrideDay", ""))) return manual;
         int festival = prefs.getBoolean("autoFestival", true) ? FestivalCalendar.festivalOn(day) : -1;
         if (festival >= 0) return festival;
@@ -35,6 +35,11 @@ public final class FestivalReceiver extends BroadcastReceiver {
             return SeasonalThemes.current(day, prefs.getInt("seasonRegion", 0));
         }
         return manual;
+    }
+
+    static int featuredScene(SharedPreferences prefs) {
+        int scene = prefs.getInt("featuredScene", 1);
+        return scene >= 0 && scene < 3 ? scene : 1;
     }
 
     static int icon(SharedPreferences prefs, int scene) {

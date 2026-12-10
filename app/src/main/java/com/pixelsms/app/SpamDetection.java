@@ -7,6 +7,7 @@ import java.util.regex.Pattern;
 
 final class SpamDetection {
     static final String ENABLED = "automaticSpamDetection";
+    static final boolean DEFAULT_ENABLED = true;
 
     private static final Pattern WEB_LINK = Pattern.compile("(?i)\\b(?:https?://|www\\.)\\S+");
     private static final Pattern PRESSURE = Pattern.compile(
@@ -17,7 +18,7 @@ final class SpamDetection {
             + "pay (?:a |the )?(?:release fee|redelivery fee|customs fee))\\b");
 
     static boolean enabled(Context context) {
-        return context.getSharedPreferences("pixel", Context.MODE_PRIVATE).getBoolean(ENABLED, false);
+        return context.getSharedPreferences("pixel", Context.MODE_PRIVATE).getBoolean(ENABLED, DEFAULT_ENABLED);
     }
 
     static boolean available(Context context, String sender) {
