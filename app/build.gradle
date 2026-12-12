@@ -15,9 +15,16 @@ android {
         applicationId 'com.pixelsms.app'
         minSdk 30
         targetSdk 37
-        versionCode 7
-        versionName '0.3.0'
+        versionCode 13
+        versionName '1.8.9'
         testInstrumentationRunner 'com.pixelsms.app.PixelQaInstrumentation'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+        }
     }
 }
 

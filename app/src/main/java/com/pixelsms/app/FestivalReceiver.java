@@ -18,7 +18,8 @@ public final class FestivalReceiver extends BroadcastReceiver {
         ".Opal", ".Bhogi", ".Kanuma", ".Sakura", ".DiwaliDiyas", ".SankranthiHarvest",
         ".KanumaCattle", ".SankranthiKites", ".ChristmasSnowman", ".SakuraCollection", ".Holi", ".Halloween",
         ".Festival_holi", ".Festival_ugadi", ".Festival_ganesh", ".Festival_onam", ".Festival_shailaputri", ".Festival_brahmacharini", ".Festival_chandraghanta", ".Festival_kushmanda", ".Festival_skandamata", ".Festival_katyayani", ".Festival_kalaratri", ".Festival_mahagauri", ".Festival_siddhidatri",
-        ".Season_spring", ".Season_summer", ".Season_monsoon", ".Season_autumn", ".Season_dew", ".Season_winter" };
+        ".Season_spring", ".Season_summer", ".Season_monsoon", ".Season_autumn", ".Season_dew", ".Season_winter",
+        ".JapaneseShrine" };
 
     @Override public void onReceive(Context context, Intent intent) {
         SharedPreferences prefs = context.getSharedPreferences("pixel", Context.MODE_PRIVATE);
@@ -27,7 +28,8 @@ public final class FestivalReceiver extends BroadcastReceiver {
 
     static int scene(SharedPreferences prefs, LocalDate day) {
         int manual = prefs.getInt("scene", 1);
-        if (manual != LunarNewYear.SCENE && (manual < 0 || manual > SeasonalThemes.WINTER)) manual = featuredScene(prefs);
+        if (manual != LunarNewYear.SCENE && !WorldThemes.includes(manual) &&
+                (manual < 0 || manual > SeasonalThemes.WINTER)) manual = featuredScene(prefs);
         if (day.toString().equals(prefs.getString("festivalOverrideDay", ""))) return manual;
         int festival = prefs.getBoolean("autoFestival", true) ? FestivalCalendar.festivalOn(day) : -1;
         if (festival >= 0) return festival;
@@ -55,6 +57,7 @@ public final class FestivalReceiver extends BroadcastReceiver {
             case FestivalCalendar.BHOGI -> 6;
             case FestivalCalendar.KANUMA -> 7;
             case FestivalCalendar.HALLOWEEN -> 16;
+            case WorldThemes.JAPANESE_SHRINE -> ShrineScene.LAUNCHER_ICON;
             default -> prefs.getInt("baseIcon", prefs.getBoolean("midnight", false) ? 1 : 0);
         };
     }

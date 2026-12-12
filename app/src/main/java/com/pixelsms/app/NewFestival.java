@@ -31,11 +31,14 @@ final class NewFestival {
     }
 
     static boolean includes(int scene) { return scene >= HOLI && scene < HOLI + ART.length; }
-    static boolean customArt(int scene) { return includes(scene) || SeasonalThemes.hasArt(scene) || scene == LunarNewYear.SCENE; }
+    static boolean customArt(int scene) {
+        return includes(scene) || SeasonalThemes.hasArt(scene) || scene == LunarNewYear.SCENE || WorldThemes.includes(scene);
+    }
 
     static int count() { return ART.length; }
     static Art art(int scene) {
         if (scene == LunarNewYear.SCENE) return LunarNewYear.ART;
+        if (WorldThemes.includes(scene)) return WorldThemes.art(scene);
         return SeasonalThemes.hasArt(scene) ? SeasonalThemes.art(scene) : ART[scene - HOLI];
     }
 }

@@ -38,6 +38,8 @@ final class Landscape extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final int style;
     private final boolean motion, daylight, preserveAspect, particlesOnly;
+    private boolean shrinePreview;
+    private ShrineScene.Canopy shrineCanopy;
     private final NightSkyMotion nightSky;
     private final long started = SystemClock.uptimeMillis();
     private float rippleX, rippleY;
@@ -88,32 +90,49 @@ final class Landscape extends View {
             case SeasonalThemes.DEW -> R.drawable.wallpaper_dew;
             case SeasonalThemes.WINTER -> daylight ? R.drawable.wallpaper_winter : R.drawable.wallpaper_winter_night;
             case NewFestival.GANESH -> R.drawable.wallpaper_ganesh;
+            case WorldThemes.JAPANESE_SHRINE -> R.drawable.wallpaper_japanese_shrine;
             default -> 0;
         };
-        this.preserveAspect = preserveAspect;
+        this.preserveAspect = preserveAspect && style != WorldThemes.JAPANESE_SHRINE;
         this.particlesOnly = particlesOnly;
-        this.style = style == LunarNewYear.SCENE || style >= 0 && style <= SeasonalThemes.WINTER ? style : 1;
+        this.style = style == LunarNewYear.SCENE || WorldThemes.includes(style) ||
+            style >= 0 && style <= SeasonalThemes.WINTER ? style : 1;
         this.daylight = daylight;
         this.motion = motion && android.animation.ValueAnimator.areAnimatorsEnabled();
         nightSky = this.motion && this.style <= 1 ? new NightSkyMotion(this.style, daylight, started) : null;
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
+    void enableShrinePreview() {
+        shrinePreview = true;
+    }
+
     @Override protected void onDraw(Canvas canvas) {
         if (getHeight() == 0 || getWidth() == 0) return;
-        boolean photoDrawn = !particlesOnly && photoResource != 0 && drawFestivalPhoto(canvas);
+        long now = SystemClock.uptimeMillis();
+        float seconds = (now - started) / 1000f;
+        boolean shrine = style == WorldThemes.JAPANESE_SHRINE;
+        boolean photoDrawn = !particlesOnly && photoResource != 0 && drawFestivalPhoto(canvas, seconds);
         canvas.save();
         float scale = coverScale();
-        if (preserveAspect) {
+        if (shrine) {
+            float width = shrineWidth();
+            canvas.translate((getWidth() - width) / 2, 0);
+            canvas.scale(width / 360f, getHeight() / 520f);
+        } else if (preserveAspect) {
             canvas.translate((getWidth() - 360 * scale) / 2, (getHeight() - 520 * scale) * .45f);
             canvas.scale(scale, scale);
         } else canvas.scale(getWidth() / 360f, getHeight() / 520f);
         if (!particlesOnly && !photoDrawn) drawBackdrop(canvas);
-        long now = SystemClock.uptimeMillis();
-        float seconds = (now - started) / 1000f;
+        if (shrine && !motion && !particlesOnly && (shrinePreview || getHeight() >= dpForPhoto(160))) {
+            float time = shrinePreview ? 12 * 3600 : java.time.LocalTime.now().toSecondOfDay();
+            ShrineScene.visitors(canvas, paint, 0, ShrineScene.journey(time));
+        }
         boolean hasParticles = style >= 2 && style != FestivalCalendar.CHRISTMAS && style != LunarNewYear.SCENE;
         if (hasParticles && motion) {
-            if (SeasonalThemes.includes(style)) SeasonalMotion.draw(canvas, paint, style, seconds);
+            if (style == WorldThemes.JAPANESE_SHRINE) ShrineScene.motion(canvas, paint, seconds, shrinePreview);
+            else if (WorldThemes.includes(style)) WorldThemes.motion(canvas, paint, style, seconds);
+            else if (SeasonalThemes.includes(style)) SeasonalMotion.draw(canvas, paint, style, seconds);
             else if (NewFestival.includes(style)) FestivalScenes.motion(canvas, paint, style, seconds);
             else particles(canvas, seconds);
         }
@@ -149,7 +168,11 @@ final class Landscape extends View {
         return preserveAspect ? 1f : getWidth() * 520f / (getHeight() * 360f);
     }
 
-    private boolean drawFestivalPhoto(Canvas canvas) {
+    private float shrineWidth() {
+        return Math.min(getWidth(), getHeight() * .72f);
+    }
+
+    private boolean drawFestivalPhoto(Canvas canvas, float seconds) {
         if (backdrop == null) {
             boolean thumbnail = getHeight() < dpForPhoto(200) && getWidth() < dpForPhoto(320);
             int cacheKey = thumbnail ? -photoResource : photoResource;
@@ -161,6 +184,37 @@ final class Landscape extends View {
                 if (backdrop == null) return false;
                 FESTIVAL_PHOTOS.put(cacheKey, backdrop);
             }
+        }
+        if (style == WorldThemes.JAPANESE_SHRINE) {
+            if (!shrinePreview && !motion && getHeight() < dpForPhoto(160)) {
+                float height = getWidth() * (float) backdrop.getHeight() / backdrop.getWidth();
+                if (height > getHeight()) {
+                    float top = (getHeight() - height) * .36f;
+                    photoBounds.set(0, top, getWidth(), top + height);
+                    canvas.drawBitmap(backdrop, null, photoBounds, bitmapPaint);
+                    return true;
+                }
+            }
+            float width = shrineWidth();
+            float left = (getWidth() - width) / 2;
+            if (left > 0) {
+                canvas.drawColor(daylight ? 0xff574943 : 0xff22272c);
+                photoBounds.set(0, 0, getWidth(), getHeight());
+                bitmapPaint.setAlpha(90);
+                canvas.drawBitmap(backdrop, null, photoBounds, bitmapPaint);
+                bitmapPaint.setAlpha(255);
+            }
+            canvas.save();
+            canvas.translate(left, 0);
+            canvas.scale(width / 360f, getHeight() / 520f);
+            if (motion) {
+                if (shrineCanopy == null) shrineCanopy = new ShrineScene.Canopy();
+                shrineCanopy.draw(canvas, backdrop, bitmapPaint, seconds);
+            } else {
+                canvas.drawBitmap(backdrop, null, artBounds, bitmapPaint);
+            }
+            canvas.restore();
+            return true;
         }
         float horizontal = getWidth() / (float) backdrop.getWidth();
         float vertical = getHeight() / (float) backdrop.getHeight();
@@ -217,6 +271,10 @@ final class Landscape extends View {
     }
 
     private void drawScene(Canvas canvas) {
+        if (WorldThemes.includes(style)) {
+            WorldThemes.backdrop(canvas, paint, style, daylight);
+            return;
+        }
         if (style == LunarNewYear.SCENE) {
             LunarNewYear.backdrop(canvas, paint, daylight);
             return;

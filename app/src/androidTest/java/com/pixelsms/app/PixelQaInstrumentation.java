@@ -79,6 +79,8 @@ public final class PixelQaInstrumentation extends Instrumentation {
                 exerciseCopyOtpFromChat();
                 runChecked(this::exercisePixelIdentity);
                 runChecked(this::exercisePrivateVisibility);
+                runChecked(this::exerciseConversationSearch);
+                runChecked(this::exerciseAppPermissions);
                 runChecked(this::exerciseUi);
                 if (testCarrierTrash) exerciseCarrierTrashProvider();
                 if (testMotionTiming) exerciseMotionTiming();
@@ -222,6 +224,8 @@ public final class PixelQaInstrumentation extends Instrumentation {
         expect(PixelIdentity.parse("+12025550196") == null && PixelIdentity.parse("XX-ZZZ999-T") == null,
             "Pixel Identity accepted an ordinary number or invalid prefix");
         expect(PixelIdentity.parse("AD-ZZZ999").category() == null, "Pixel Identity guessed a missing category");
+        expect(PixelIdentity.singaporeGovernmentSender("gov.sg") && !PixelIdentity.singaporeGovernmentSender("GOV.SG") &&
+            !PixelIdentity.singaporeGovernmentSender("gov.sg.example"), "Singapore sender ID must match exactly");
         expect("HDFC Bank".equals(PixelIdentity.business(PixelIdentity.parse("AD-HDFCBN-S")).name()) &&
             "Kotak Mahindra Bank".equals(PixelIdentity.business(PixelIdentity.parse("VD-KOTAKB")).name()) &&
             "Paytm".equals(PixelIdentity.business(PixelIdentity.parse("JD-IPAYTM")).name()) &&
@@ -277,6 +281,52 @@ public final class PixelQaInstrumentation extends Instrumentation {
         }
     }
 
+    private void exerciseAppPermissions() {
+        render(3);
+        expect(!hasLabel((View) get(activity, "root"), "Translation packs"), "Settings offers retired translation packs");
+        clickLabel("App language");
+        expect(hasLabel(dialogContent(), "Device language") && !hasLabel(dialogContent(), "Translation packs"),
+            "The original language picker must work without translation packs");
+        ((android.app.Dialog) get(activity, "glassDialog")).dismiss();
+        clickLabel("App permissions");
+        try {
+            View page = dialogContent();
+            for (String label : new String[]{"SMS and MMS", "Contacts", "Phone and SIM information", "Notifications",
+                "Biometric unlock", "External apps and links", "After a restart", "Photos and files you select",
+                "Open Android app settings"}) {
+                expect(hasLabel(page, label), "App permissions is missing " + label);
+            }
+            report.append("App permissions explains each access category and links to Android app settings.\n");
+        } finally {
+            ((android.app.Dialog) get(activity, "glassDialog")).dismiss();
+        }
+    }
+
+    private void exerciseConversationSearch() {
+        try {
+            JSONObject thread = chat("Search fixture", "The library closes at six", "SMS", "Personal", false);
+            invoke("searchConversation", new Class<?>[]{JSONObject.class}, thread);
+            View dialog = dialogContent();
+            var fields = new java.util.ArrayList<EditText>();
+            collectSearchFields(dialog, fields);
+            expect(fields.size() == 1, "Conversation search field missing");
+            fields.get(0).setText("LIBRARY");
+            expect(hasLabel(dialog, "The library closes at six"), "Conversation search missed case-insensitive match");
+            fields.get(0).setText("unrelated");
+            expect(hasLabel(dialog, "No matching messages"), "Conversation search missed empty state");
+        } finally {
+            ((android.app.Dialog) get(activity, "glassDialog")).dismiss();
+        }
+        report.append("Conversation search matched local message content and showed its empty state.\n");
+    }
+
+    private void collectSearchFields(View view, java.util.List<EditText> fields) {
+        if (view instanceof EditText input) fields.add(input);
+        else if (view instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) collectSearchFields(group.getChildAt(i), fields);
+        }
+    }
+
     private void exerciseScheduledSms() {
         long future = System.currentTimeMillis() + 3_600_000;
         var before = ScheduledSms.entries(context).stream().map(ScheduledSms.Entry::id).collect(java.util.stream.Collectors.toList());
@@ -285,12 +335,17 @@ public final class PixelQaInstrumentation extends Instrumentation {
             .findFirst().orElseThrow();
         try {
             expect(entry.when() == future && entry.number().equals(FIXTURE_SENDER), "Schedule did not persist");
+            expect(ScheduledSms.update(context, entry.id(), "2025550198", "Edited fixture", future + 600_000),
+                "Scheduled SMS could not be edited");
+            var edited = ScheduledSms.entries(context).stream().filter(item -> item.id().equals(entry.id())).findFirst().orElseThrow();
+            expect(edited.when() == future + 600_000 && edited.number().equals("2025550198") &&
+                edited.body().equals("Edited fixture") && edited.sim() == entry.sim(), "Schedule edit did not persist");
         } finally {
             ScheduledSms.cancel(context, entry.id());
         }
         expect(ScheduledSms.entries(context).stream().noneMatch(item -> item.id().equals(entry.id())),
             "Cancelled SMS remained queued");
-        report.append("Scheduled SMS persists and can be cancelled.\n");
+        report.append("Scheduled SMS persists, can be edited in place, and can be cancelled.\n");
     }
 
     private void verifyIncomingFixture() {
@@ -575,12 +630,19 @@ public final class PixelQaInstrumentation extends Instrumentation {
 
     private void exerciseMatrix() {
         int[] icons = (int[]) get(null, "ICONS");
-        int themes = SeasonalThemes.WINTER + 1;
+        int themes = WorldThemes.JAPANESE_SHRINE + 1;
+        expect(ShrineScene.journey(5 * 3600).progress() == 0, "Shrine visitors must start at the dock");
+        expect(ShrineScene.journey(9 * 3600).progress() == .5f, "Shrine ascent must follow local time");
+        expect(ShrineScene.journey(13 * 3600).praying(), "Shrine visitors must pause to pray");
+        var returnTrip = ShrineScene.journey(17 * 3600);
+        expect(returnTrip.descending() && returnTrip.progress() == .5f, "Shrine visitors must descend after praying");
+        expect(ShrineScene.journey(20 * 3600).progress() == 0, "Shrine visitors must return to the dock");
         int count = 0;
         Bitmap drawing = Bitmap.createBitmap(360, 780, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(drawing);
         try {
             for (int theme = 0; theme < themes; theme++) {
+                if (theme > SeasonalThemes.WINTER && theme < LunarNewYear.SCENE) continue;
                 boolean newFestival = NewFestival.customArt(theme);
                 int[] overrides = newFestival ? new int[]{-1, 0} :
                     java.util.stream.IntStream.range(0, NewFestival.FIRST_ICON).toArray();
@@ -813,6 +875,10 @@ public final class PixelQaInstrumentation extends Instrumentation {
     }
 
     private void exerciseSpamDetection() {
+        expect(!SpamDetection.reason("Download https://example.com/update.apk").isEmpty() &&
+            !SpamDetection.matches("Download https://example.com/update.apk"), "Bare APK links should warn without filtering");
+        expect(SpamDetection.matches("Part-time job: pay registration fee at https://example.com"),
+            "Upfront-fee job message was missed");
         String sender = "+12025550182";
         String scam = "Final warning: your account will be suspended. Verify your bank immediately: https://example.invalid";
         expect(SpamDetection.matches(scam), "Likely phishing was missed");
@@ -1100,12 +1166,17 @@ public final class PixelQaInstrumentation extends Instrumentation {
                 first.put("deletedAt", System.currentTimeMillis());
                 second.getJSONArray("messages").getJSONObject(0).put("deletedAt", System.currentTimeMillis());
                 invoke("recentlyDeleted");
+                clickDialogLabel("Delete all");
+                clickDialogLabel("Cancel");
+                expect(hasLabel(dialogContent(), "Trash QA One") && hasLabel(dialogContent(), "Trash QA Two"),
+                    "Cancel Delete all removed items");
                 longPressDialogLabel("Trash QA One");
                 clickDialogLabel("Trash QA Two");
                 clickDialogLabel("Delete selected");
                 clickDialogLabel("Cancel");
                 expect(hasLabel(dialogContent(), "2 selected"), "Cancel lost bulk selection");
-                clickDialogLabel("Delete selected");
+                clickDialogLabel("Clear selection");
+                clickDialogLabel("Delete all");
                 clickDialogLabel("Delete permanently");
                 JSONArray remaining = (JSONArray) get(activity, "conversations");
                 expect(remaining.length() == 2 && second.getJSONArray("messages").length() == 0,

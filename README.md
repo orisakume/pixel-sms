@@ -28,6 +28,8 @@ Use JDK 17 or newer and Android SDK 37. Set `JAVA_HOME` and `ANDROID_HOME`, then
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
+The build produces one APK for all supported processor architectures. For Google Play, build an Android App Bundle with `gradlew bundleRelease`.
+
 The launcher entry is **Pixel SMS**. The universal APK supports Android 11 and later and adapts to compact phones, landscape windows, and tablets. Material You system colors require Android 12 or later.
 
 ## Appearance and themes
@@ -64,6 +66,7 @@ Search and New conversation can match names and numbers in the device address bo
 Select **Show phone SMS** to display the latest 4,000 sent or received SMS records. Carrier MMS history appears in the same inbox. On first launch, Pixel SMS offers Android’s default messaging prompt and requests Contacts access. With Send SMS permission, the composer sends directly through Android’s carrier SMS service. Pins, favorites, and trash apply inside Pixel SMS. When it is the default app, Pixel SMS saves new incoming messages and updates carrier read status. The system SMS records stay available in your default messaging app. Inbox rows show a time for messages dated today and a date for older messages. Android controls SMS alerts under **App info → Notifications**. When Android delivers an incoming SMS to Pixel SMS, a normal alert offers Reply for numbered senders and Mark as read. Recognized verification codes offer Copy OTP and Mark as read. Android can restrict access to some OTP messages for apps outside the SMS role. Attach a photo to send it as carrier MMS with an optional caption. When Pixel SMS is the default app, it receives and downloads carrier MMS. Internet messaging and backup and restore remain open.
 
 ## Device QA
+
 
 Pixel SMS requires Android 11 (API 30) or newer and targets Android 17 (API 37). The Android test APK includes a device runner for every theme, icon, and background combination, settings, search and filters, trash and conversation actions, notification fixtures, and a photo MMS codec round trip. Build it with `gradlew.bat assembleDebugAndroidTest` and run `adb shell am instrument -w -r com.pixelsms.app.test/com.pixelsms.app.PixelQaInstrumentation` with the app’s SMS and notification permissions granted. The standard run uses synthetic notification inputs and restores the app preferences it changes. A separate opt-in send mode takes an explicitly approved test recipient and verifies that Android reports success and the sent message appears in the conversation.
 

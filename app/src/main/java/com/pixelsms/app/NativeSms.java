@@ -16,7 +16,8 @@ final class NativeSms {
     static final String RESULTS = "pixel_sms_send_results";
 
     static boolean allowed(Context context) {
-        return context.checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED;
+        return NativeMms.isDefault(context) &&
+            context.checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED;
     }
 
     static int subscription(Intent intent) {
@@ -47,6 +48,7 @@ final class NativeSms {
     record Queued(String id, long rowId, long timestamp) {}
 
     static Queued send(Context context, String address, String body, int subscription) {
+        if (!allowed(context)) throw new SecurityException("Default SMS access is required");
         String id = UUID.randomUUID().toString();
         SmsManager manager = manager(context, subscription);
         ArrayList<String> parts = manager.divideMessage(body);

@@ -5,12 +5,22 @@ import java.util.regex.Pattern;
 
 final class PixelIdentity {
     static boolean availableInRegion(android.content.Context context) {
+        return availableInRegion(context, "IN");
+    }
+
+    static boolean availableInRegion(android.content.Context context, String region) {
         var phone = context.getSystemService(android.telephony.TelephonyManager.class);
         String network = phone == null ? "" : phone.getNetworkCountryIso();
         String sim = phone == null ? "" : phone.getSimCountryIso();
-        if ("IN".equalsIgnoreCase(network) || "IN".equalsIgnoreCase(sim)) return true;
+        if (region.equalsIgnoreCase(network) || region.equalsIgnoreCase(sim)) return true;
         if (!android.text.TextUtils.isEmpty(network) || !android.text.TextUtils.isEmpty(sim)) return false;
-        return "IN".equalsIgnoreCase(android.os.LocaleList.getDefault().get(0).getCountry());
+        return region.equalsIgnoreCase(android.os.LocaleList.getDefault().get(0).getCountry());
+    }
+
+    static final String SINGAPORE_GUIDE = "https://www.sms.gov.sg/";
+
+    static boolean singaporeGovernmentSender(String sender) {
+        return "gov.sg".equals(sender);
     }
 
     static final String ENABLED = "pixelIdentity";

@@ -41,6 +41,26 @@ public final class ScheduledSms extends BroadcastReceiver {
             AlarmManager.RTC_WAKEUP, Math.max(when, System.currentTimeMillis()), alarm(context, id));
     }
 
+    static boolean update(Context context, String id, String number, String body, long when) {
+        SharedPreferences queue = queue(context);
+        String old = queue.getString(id, null);
+        if (old == null || when <= System.currentTimeMillis()) return false;
+        try {
+            JSONObject entry = new JSONObject(old);
+            entry.put("number", number).put("body", body).put("when", when).put("failed", false);
+            if (!queue.edit().putString(id, entry.toString()).commit()) return false;
+            try {
+                arm(context, id, when);
+                return true;
+            } catch (RuntimeException failure) {
+                queue.edit().putString(id, old).commit();
+                return false;
+            }
+        } catch (org.json.JSONException invalid) {
+            return false;
+        }
+    }
+
     static void cancel(Context context, String id) {
         queue(context).edit().remove(id).commit();
         context.getSystemService(AlarmManager.class).cancel(alarm(context, id));

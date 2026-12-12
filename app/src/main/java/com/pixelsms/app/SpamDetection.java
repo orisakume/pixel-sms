@@ -12,6 +12,9 @@ final class SpamDetection {
     private static final Pattern WEB_LINK = Pattern.compile("(?i)\\b(?:https?://|www\\.)\\S+");
     private static final Pattern PRESSURE = Pattern.compile(
         "(?i)\\b(?:urgent|immediately|final (?:notice|warning)|act now|within \\d+ (?:hours?|minutes?)|today only)\\b");
+    private static final Pattern APK = Pattern.compile("(?i)\\b(?:https?://|www\\.)[^\\s]+\\.apk(?=$|[?#\\s.,;)])");
+    private static final Pattern JOB_OFFER = Pattern.compile("(?i)\\b(?:job offer|part.time job|earn daily|work from home)\\b");
+    private static final Pattern UPFRONT_FEE = Pattern.compile("(?i)\\b(?:registration fee|deposit|upfront fee|activation fee|processing fee)\\b");
     private static final Pattern RISK = Pattern.compile(
         "(?i)\\b(?:account (?:will be |has been )?(?:blocked|suspended|locked)|verify (?:your )?(?:bank|account|kyc)|"
             + "share (?:your )?(?:password|card details|pin)|claim (?:your |the )?(?:prize|reward|winnings)|"
@@ -34,13 +37,23 @@ final class SpamDetection {
     }
 
     static boolean matches(String body) {
-        return OtpCodes.find(body).isEmpty() && WEB_LINK.matcher(body).find()
-            && PRESSURE.matcher(body).find() && RISK.matcher(body).find();
+        return OtpCodes.find(body).isEmpty() && WEB_LINK.matcher(body).find() &&
+            ((PRESSURE.matcher(body).find() && (RISK.matcher(body).find() || APK.matcher(body).find())) ||
+                (JOB_OFFER.matcher(body).find() && UPFRONT_FEE.matcher(body).find()));
+    }
+
+    static String reason(String body) {
+        if (!WEB_LINK.matcher(body).find()) return "";
+        if (APK.matcher(body).find()) return "Link to an Android installer";
+        if (JOB_OFFER.matcher(body).find() && UPFRONT_FEE.matcher(body).find()) return "Job offer asks for an upfront payment";
+        if (PRESSURE.matcher(body).find() && RISK.matcher(body).find()) return "Urgent request involving money or account access";
+        return "";
     }
 
     static boolean maySilence(Context context, String sender) {
         // Leave an alert visible if previous replies cannot be checked safely.
-        if (context.checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) return false;
+        if (!NativeMms.isDefault(context) ||
+            context.checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) return false;
         try (var sent = context.getContentResolver().query(android.provider.Telephony.Sms.Sent.CONTENT_URI,
                 new String[]{"_id"}, "address=?", new String[]{sender}, null)) {
             return sent != null && !sent.moveToFirst();
