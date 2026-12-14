@@ -15,8 +15,8 @@ android {
         applicationId 'com.pixelsms.app'
         minSdk 30
         targetSdk 37
-        versionCode 13
-        versionName '1.8.9'
+        versionCode 16
+        versionName '1.8.10'
         testInstrumentationRunner 'com.pixelsms.app.PixelQaInstrumentation'
     }
 
@@ -29,6 +29,8 @@ android {
 }
 
 dependencies {
+    implementation "com.google.mlkit:language-id:17.0.6"
+    implementation "com.google.mlkit:translate:17.0.3"
     implementation "androidx.emoji2:emoji2-bundled:1.7.0"
     implementation "androidx.emoji2:emoji2-views:1.7.0"
 }

@@ -40,6 +40,7 @@ public final class PixelQaInstrumentation extends Instrumentation {
     private boolean testMotionTiming;
     private boolean motionOnly;
     private boolean scheduledLive;
+    private boolean translationPacks;
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
@@ -50,6 +51,7 @@ public final class PixelQaInstrumentation extends Instrumentation {
         testMotionTiming = arguments != null && "true".equals(arguments.getString("motionTiming"));
         motionOnly = arguments != null && "true".equals(arguments.getString("motionOnly"));
         scheduledLive = arguments != null && "true".equals(arguments.getString("scheduledLive"));
+        translationPacks = arguments != null && "true".equals(arguments.getString("translationPacks"));
         start();
     }
 
@@ -58,6 +60,18 @@ public final class PixelQaInstrumentation extends Instrumentation {
         int status = Activity.RESULT_OK;
         context = getTargetContext();
         prefs = context.getSharedPreferences("pixel", Context.MODE_PRIVATE);
+        if (translationPacks) {
+            try {
+                expect("1".equals(emulatorFlag()), "Use the emulator for language pack testing");
+                exerciseTranslationPacks();
+                outcome.putString("stream", "\nFrench pack downloaded, translated, and was removed without downloading again.\n");
+            } catch (Exception | AssertionError failure) {
+                outcome.putString("stream", failure.toString());
+                status = Activity.RESULT_CANCELED;
+            }
+            finish(status, outcome);
+            return;
+        }
         if (smsRecipient != null) {
             verifyLiveSms(outcome);
             return;
@@ -281,18 +295,40 @@ public final class PixelQaInstrumentation extends Instrumentation {
         }
     }
 
+    private <T> T awaitTranslation(java.util.function.Consumer<java.util.function.Consumer<T>> action) throws Exception {
+        var result = new java.util.concurrent.CompletableFuture<T>();
+        runOnMainSync(() -> action.accept(result::complete));
+        return result.get(55, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    private void exerciseTranslationPacks() throws Exception {
+        java.util.Set<String> initial = awaitTranslation(MessageTranslation::installed);
+        expect(initial != null, "Could not read packs");
+        String text = "The library is open until six in the evening.";
+        try {
+            expect(awaitTranslation(callback -> MessageTranslation.setPack("fr", true, callback)), "French download failed");
+            MessageTranslation.Result translated = awaitTranslation(callback -> MessageTranslation.translate(text, "fr", callback));
+            expect(translated.text() != null && translated.text().contains("bibliothèque"), "French message translation failed");
+            expect(awaitTranslation(callback -> MessageTranslation.setPack("fr", false, callback)), "French removal failed");
+            MessageTranslation.Result removed = awaitTranslation(callback -> MessageTranslation.translate(text, "fr", callback));
+            expect(removed.text() == null, "Removed pack was still used");
+        } finally {
+            this.<Boolean>awaitTranslation(callback -> MessageTranslation.setPack("fr", initial.contains("fr"), callback));
+        }
+    }
+
     private void exerciseAppPermissions() {
         render(3);
         expect(!hasLabel((View) get(activity, "root"), "Translation packs"), "Settings offers retired translation packs");
         clickLabel("App language");
-        expect(hasLabel(dialogContent(), "Device language") && !hasLabel(dialogContent(), "Translation packs"),
-            "The original language picker must work without translation packs");
+        expect(hasLabel(dialogContent(), "Interface language") && hasLabel(dialogContent(), "Translation packs"),
+            "App language must group interface and message translation settings");
         ((android.app.Dialog) get(activity, "glassDialog")).dismiss();
         clickLabel("App permissions");
         try {
             View page = dialogContent();
             for (String label : new String[]{"SMS and MMS", "Contacts", "Phone and SIM information", "Notifications",
-                "Biometric unlock", "External apps and links", "After a restart", "Photos and files you select",
+                "Biometric unlock", "Internet and network status", "External apps and links", "After a restart", "Photos and files you select",
                 "Open Android app settings"}) {
                 expect(hasLabel(page, label), "App permissions is missing " + label);
             }
@@ -630,7 +666,20 @@ public final class PixelQaInstrumentation extends Instrumentation {
 
     private void exerciseMatrix() {
         int[] icons = (int[]) get(null, "ICONS");
-        int themes = WorldThemes.JAPANESE_SHRINE + 1;
+        int themes = WorldThemes.OLD_LONDON + 1;
+        Bitmap londonFrame = Bitmap.createBitmap(360, 520, Bitmap.Config.ARGB_8888);
+        Canvas londonCanvas = new Canvas(londonFrame);
+        var londonPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        try {
+            LondonScene.motion(londonCanvas, londonPaint, 0);
+            int boardingPosition = londonFrame.getPixel(166, 365);
+            londonFrame.eraseColor(0);
+            LondonScene.motion(londonCanvas, londonPaint, 3);
+            expect(boardingPosition != 0 && londonFrame.getPixel(166, 365) != boardingPosition,
+                "London ferry did not move between wallpaper frames");
+        } finally {
+            londonFrame.recycle();
+        }
         expect(ShrineScene.journey(5 * 3600).progress() == 0, "Shrine visitors must start at the dock");
         expect(ShrineScene.journey(9 * 3600).progress() == .5f, "Shrine ascent must follow local time");
         expect(ShrineScene.journey(13 * 3600).praying(), "Shrine visitors must pause to pray");
@@ -786,6 +835,17 @@ public final class PixelQaInstrumentation extends Instrumentation {
             scroll.scrollTo(0, 2300);
             int expected = scroll.getScrollY();
             expect(expected == 2300, "Large inbox did not scroll");
+            ViewGroup threadsList = (ViewGroup) get(activity, "threadList");
+            for (int index = 0; index < threadsList.getChildCount(); index++) {
+                View thread = threadsList.getChildAt(index);
+                if (thread.getTop() < expected) continue;
+                expect(thread.performClick(), "Could not open the scrolled inbox row");
+                expect((int) get(activity, "selectedChat") >= 0, "Scrolled inbox row did not open");
+                invoke("back");
+                layoutSelectionRoot();
+                expect(selectionScroll().getScrollY() == expected, "Closing a message reset the inbox scroll");
+                break;
+            }
             invoke("selectThread", new Class<?>[]{int.class}, 40);
             layoutSelectionRoot();
             expect(selectionScroll().getScrollY() == expected, "Long press changed inbox scroll");
@@ -901,11 +961,13 @@ public final class PixelQaInstrumentation extends Instrumentation {
             expect(hasLabel((View) get(activity, "root"), sender), "Opt-out hid a sender");
             if (context.checkSelfPermission(android.Manifest.permission.READ_CONTACTS)
                     != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
-            invoke("inboxOptions");
-            clickDialogLabel("Spam & blocked");
+            render(3);
+            clickLabel("Pixel Shield");
             clickDialogLabel("Automatic spam detection");
-            expect(!hasLabel((View) get(activity, "root"), sender), "Suspected spam remained in Inbox");
-            expect(hasLabel(dialogContent(), sender), "Suspected spam did not reach Spam & blocked");
+            clickDialogLabel("Spam");
+            expect(!hasLabel(dialogContent(), "Automatic spam detection"), "Spam repeats the automatic detection setting");
+            expect(hasLabel(dialogContent(), sender), "Suspected spam did not reach Spam");
+            set(activity, "tab", 0);
             clickDialogLabel(sender);
             invoke("conversationOptions", new Class<?>[]{JSONObject.class}, chat);
             clickDialogLabel("Not spam");
@@ -1154,6 +1216,13 @@ public final class PixelQaInstrumentation extends Instrumentation {
                 second.getJSONArray("messages").getJSONObject(0).put("deletedAt", System.currentTimeMillis());
                 render(3);
                 clickLabel("Recently deleted");
+                View trash = dialogContent();
+                var arrows = new java.util.ArrayList<View>();
+                trash.findViewsWithText(arrows, "Expand deleted item", View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+                expect(arrows.size() == 2 && arrows.get(0).performClick() && dialogContent() == trash &&
+                    "Collapse deleted item".contentEquals(arrows.get(0).getContentDescription()),
+                    "Trash arrow did not expand in place");
+                expect(hasLabel(trash, "Translate with Google"), "Expanded trash entry offers no translation action");
                 clickDialogLabel("Trash QA Two");
                 expect(second.getJSONArray("messages").getJSONObject(0).optLong("deletedAt") > 0,
                     "Opening trash preview restored the message");

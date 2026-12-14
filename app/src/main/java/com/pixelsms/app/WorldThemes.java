@@ -10,14 +10,15 @@ import android.os.SystemClock;
 import android.view.View;
 
 final class WorldThemes {
-    static final int FIRST = 32, YI_PENG = 32, MID_AUTUMN = 33, JAPANESE_SHRINE = 34;
+    static final int FIRST = 32, YI_PENG = 32, MID_AUTUMN = 33, JAPANESE_SHRINE = 34, OLD_LONDON = 35;
     private static final NewFestival.Art[] ART = {
         new NewFestival.Art("Yi Peng", "#F3AD57", "#FFF1DD", "#522D36", "", 0),
         new NewFestival.Art("Mid-Autumn Festival", "#E6B965", "#F6ECFF", "#3B2A55", "", 0),
-        new NewFestival.Art("Japanese Shrine", "#E88A81", "#FFEDE1", "#412838", "", R.drawable.logo_japanese_shrine)
+        new NewFestival.Art("Japanese Shrine", "#E88A81", "#FFEDE1", "#412838", "", R.drawable.logo_japanese_shrine),
+        new NewFestival.Art("Old London", "#C04F5C", "#F5E6CD", "#35283D", "", R.drawable.logo_old_london)
     };
 
-    static boolean includes(int scene) { return scene >= FIRST && scene <= JAPANESE_SHRINE; }
+    static boolean includes(int scene) { return scene >= FIRST && scene <= OLD_LONDON; }
     private static ArtColor colors(int scene) {
         return scene == YI_PENG ? new ArtColor(0xff1c142d, 0xff82505c, 0xffffe5ba, 0xffb07a83) :
             new ArtColor(0xff151c39, 0xff4f476f, 0xffefdcf9, 0xffa58fbf);
@@ -26,6 +27,10 @@ final class WorldThemes {
     static NewFestival.Art art(int scene) { return ART[scene - FIRST]; }
 
     static void backdrop(Canvas c, Paint p, int scene, boolean light) {
+        if (scene == OLD_LONDON) {
+            LondonScene.backdrop(c, p, light);
+            return;
+        }
         if (scene == JAPANESE_SHRINE) {
             c.drawColor(light ? 0xff67554d : 0xff25282e);
             return;
@@ -101,6 +106,10 @@ final class WorldThemes {
     }
 
     static void motion(Canvas c, Paint p, int scene, float seconds) {
+        if (scene == OLD_LONDON) {
+            LondonScene.motion(c, p, seconds);
+            return;
+        }
         int count = scene == YI_PENG ? 16 : 8;
         for (int i = 0; i < count; i++) {
             float phase = (seconds / (18 + i % 6 * 3) + i * .173f) % 1;

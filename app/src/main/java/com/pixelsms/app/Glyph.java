@@ -26,6 +26,63 @@ final class Glyph extends View {
         canvas.scale(size / 24, size / 24);
         paint.setStyle(Paint.Style.STROKE);
         switch (kind) {
+            case "london_post" -> {
+                canvas.drawRoundRect(6, 6, 18, 21, 2, 2, paint);
+                canvas.drawLine(5, 6, 19, 6, paint);
+                canvas.drawLine(9, 3, 15, 3, paint);
+                canvas.drawRoundRect(9, 9, 15, 11, .5f, .5f, paint);
+                canvas.drawLine(9, 16, 15, 16, paint);
+            }
+            case "london_bus" -> {
+                canvas.drawRoundRect(3, 4, 21, 18, 2, 2, paint);
+                canvas.drawLine(3, 11, 21, 11, paint);
+                canvas.drawLine(9, 4, 9, 18, paint);
+                canvas.drawLine(15, 4, 15, 18, paint);
+                canvas.drawCircle(7, 19, 1.6f, paint);
+                canvas.drawCircle(17, 19, 1.6f, paint);
+            }
+            case "london_eye" -> {
+                canvas.drawCircle(12, 10, 7, paint);
+                canvas.drawLine(12, 10, 7, 21, paint);
+                canvas.drawLine(12, 10, 17, 21, paint);
+                canvas.drawLine(12, 3, 12, 17, paint);
+                canvas.drawLine(5, 10, 19, 10, paint);
+            }
+            case "london_clock" -> {
+                canvas.drawLine(12, 2, 17, 7, paint);
+                canvas.drawLine(12, 2, 7, 7, paint);
+                canvas.drawRect(8, 7, 16, 22, paint);
+                canvas.drawCircle(12, 11, 2.1f, paint);
+                canvas.drawLine(12, 17, 12, 22, paint);
+            }
+            case "london_search" -> {
+                canvas.drawCircle(10, 10, 6.5f, paint);
+                canvas.drawLine(15, 15, 21, 21, paint);
+                canvas.drawLine(10, 6, 10, 14, paint);
+                canvas.drawLine(7, 10, 13, 10, paint);
+            }
+            case "london_quill" -> {
+                canvas.drawOval(8, 2, 20, 15, paint);
+                canvas.drawLine(4, 21, 16, 6, paint);
+                canvas.drawLine(10, 13, 17, 12, paint);
+            }
+            case "down" -> {
+                canvas.drawLine(6, 9, 12, 15, paint);
+                canvas.drawLine(12, 15, 18, 9, paint);
+            }
+            case "shield" -> {
+                Path shield = new Path();
+                shield.moveTo(12, 3);
+                shield.lineTo(20, 6);
+                shield.lineTo(20, 11);
+                shield.quadTo(20, 17, 12, 21);
+                shield.quadTo(4, 17, 4, 11);
+                shield.lineTo(4, 6);
+                shield.close();
+                canvas.drawPath(shield, paint);
+                canvas.drawLine(8, 12, 11, 15, paint);
+                canvas.drawLine(11, 15, 16, 9, paint);
+            }
             case "check" -> {
                 canvas.drawLine(4, 12, 10, 18, paint);
                 canvas.drawLine(10, 18, 20, 6, paint);

@@ -91,6 +91,7 @@ final class Landscape extends View {
             case SeasonalThemes.WINTER -> daylight ? R.drawable.wallpaper_winter : R.drawable.wallpaper_winter_night;
             case NewFestival.GANESH -> R.drawable.wallpaper_ganesh;
             case WorldThemes.JAPANESE_SHRINE -> R.drawable.wallpaper_japanese_shrine;
+            case WorldThemes.OLD_LONDON -> daylight ? R.drawable.wallpaper_old_london_light : R.drawable.wallpaper_old_london;
             default -> 0;
         };
         this.preserveAspect = preserveAspect && style != WorldThemes.JAPANESE_SHRINE;
@@ -115,8 +116,8 @@ final class Landscape extends View {
         boolean photoDrawn = !particlesOnly && photoResource != 0 && drawFestivalPhoto(canvas, seconds);
         canvas.save();
         float scale = coverScale();
-        if (shrine) {
-            float width = shrineWidth();
+        if (shrine || style == WorldThemes.OLD_LONDON) {
+            float width = portraitArtWidth();
             canvas.translate((getWidth() - width) / 2, 0);
             canvas.scale(width / 360f, getHeight() / 520f);
         } else if (preserveAspect) {
@@ -168,7 +169,7 @@ final class Landscape extends View {
         return preserveAspect ? 1f : getWidth() * 520f / (getHeight() * 360f);
     }
 
-    private float shrineWidth() {
+    private float portraitArtWidth() {
         return Math.min(getWidth(), getHeight() * .72f);
     }
 
@@ -185,20 +186,22 @@ final class Landscape extends View {
                 FESTIVAL_PHOTOS.put(cacheKey, backdrop);
             }
         }
-        if (style == WorldThemes.JAPANESE_SHRINE) {
+        boolean shrinePhoto = style == WorldThemes.JAPANESE_SHRINE;
+        if (shrinePhoto || style == WorldThemes.OLD_LONDON) {
             if (!shrinePreview && !motion && getHeight() < dpForPhoto(160)) {
                 float height = getWidth() * (float) backdrop.getHeight() / backdrop.getWidth();
                 if (height > getHeight()) {
-                    float top = (getHeight() - height) * .36f;
+                    float top = (getHeight() - height) * (shrinePhoto ? .36f : .52f);
                     photoBounds.set(0, top, getWidth(), top + height);
                     canvas.drawBitmap(backdrop, null, photoBounds, bitmapPaint);
                     return true;
                 }
             }
-            float width = shrineWidth();
+            float width = portraitArtWidth();
             float left = (getWidth() - width) / 2;
             if (left > 0) {
-                canvas.drawColor(daylight ? 0xff574943 : 0xff22272c);
+                canvas.drawColor(shrinePhoto ? (daylight ? 0xff574943 : 0xff22272c) :
+                    daylight ? 0xffc9e3f4 : 0xff15253a);
                 photoBounds.set(0, 0, getWidth(), getHeight());
                 bitmapPaint.setAlpha(90);
                 canvas.drawBitmap(backdrop, null, photoBounds, bitmapPaint);
@@ -207,7 +210,7 @@ final class Landscape extends View {
             canvas.save();
             canvas.translate(left, 0);
             canvas.scale(width / 360f, getHeight() / 520f);
-            if (motion) {
+            if (motion && shrinePhoto) {
                 if (shrineCanopy == null) shrineCanopy = new ShrineScene.Canopy();
                 shrineCanopy.draw(canvas, backdrop, bitmapPaint, seconds);
             } else {

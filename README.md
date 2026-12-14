@@ -34,6 +34,8 @@ The launcher entry is **Pixel SMS**. The universal APK supports Android 11 and l
 
 ## Appearance and themes
 
+Open **Settings → App language** to choose the interface language, select a message translation target, and manage optional Wi-Fi downloads. Pixel SMS uses Google Translate for on-device message translation. Each conversation keeps the original text visible. [Google Translation documentation](https://docs.cloud.google.com/translate)
+
 Choose Light, Dark, AMOLED, or System in **Settings → Appearance**. A featured theme sets the app’s mountain scenery and default conversation wallpaper. Individual conversations can follow the app theme, use a featured wallpaper, or use an imported photo.
 
 Enable **Themes → Theme options → Automatic festivals** to use the phone’s local date for Christmas, Halloween, and the bundled dates for Diwali, Bhogi, Sankranthi, Kanuma, Holi, Ugadi, Ganesh Chaturthi, Onam, and Sharad Navaratri. Manual theme selection takes precedence for the day. **End festival theme** returns to the featured theme. Under **Settings → App icon**, choose an icon independently or select **Follow theme**.
