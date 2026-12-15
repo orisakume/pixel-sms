@@ -10,15 +10,16 @@ import android.os.SystemClock;
 import android.view.View;
 
 final class WorldThemes {
-    static final int FIRST = 32, YI_PENG = 32, MID_AUTUMN = 33, JAPANESE_SHRINE = 34, OLD_LONDON = 35;
+    static final int FIRST = 32, YI_PENG = 32, MID_AUTUMN = 33, JAPANESE_SHRINE = 34, OLD_LONDON = 35, MANGA = 36;
     private static final NewFestival.Art[] ART = {
         new NewFestival.Art("Yi Peng", "#F3AD57", "#FFF1DD", "#522D36", "", 0),
         new NewFestival.Art("Mid-Autumn Festival", "#E6B965", "#F6ECFF", "#3B2A55", "", 0),
         new NewFestival.Art("Japanese Shrine", "#E88A81", "#FFEDE1", "#412838", "", R.drawable.logo_japanese_shrine),
-        new NewFestival.Art("Old London", "#C04F5C", "#F5E6CD", "#35283D", "", R.drawable.logo_old_london)
+        new NewFestival.Art("Old London", "#C04F5C", "#F5E6CD", "#35283D", "", R.drawable.logo_old_london),
+        new NewFestival.Art("Manga", "#828282", "#F8F8F8", "#171717", "", R.drawable.logo_manga)
     };
 
-    static boolean includes(int scene) { return scene >= FIRST && scene <= OLD_LONDON; }
+    static boolean includes(int scene) { return scene >= FIRST && scene <= MANGA; }
     private static ArtColor colors(int scene) {
         return scene == YI_PENG ? new ArtColor(0xff1c142d, 0xff82505c, 0xffffe5ba, 0xffb07a83) :
             new ArtColor(0xff151c39, 0xff4f476f, 0xffefdcf9, 0xffa58fbf);
@@ -27,6 +28,10 @@ final class WorldThemes {
     static NewFestival.Art art(int scene) { return ART[scene - FIRST]; }
 
     static void backdrop(Canvas c, Paint p, int scene, boolean light) {
+        if (scene == MANGA) {
+            c.drawColor(light ? 0xffeeeeee : 0xff171717);
+            return;
+        }
         if (scene == OLD_LONDON) {
             LondonScene.backdrop(c, p, light);
             return;
@@ -106,6 +111,16 @@ final class WorldThemes {
     }
 
     static void motion(Canvas c, Paint p, int scene, float seconds) {
+        if (scene == MANGA) {
+            p.setStrokeWidth(.7f);
+            for (int i = 0; i < 22; i++) {
+                float x = 8 + i * 83 % 345;
+                float y = (seconds * (45 + i % 5 * 7) + i * 123) % 540 - 10;
+                p.setColor(i % 2 == 0 ? 0x48ffffff : 0x38222222);
+                c.drawLine(x, y, x - 3, y + 10, p);
+            }
+            return;
+        }
         if (scene == OLD_LONDON) {
             LondonScene.motion(c, p, seconds);
             return;

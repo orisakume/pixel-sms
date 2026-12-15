@@ -50,6 +50,7 @@ public final class MainActivity extends Activity {
     private static final String[] FESTIVALS = {"Diwali", "Christmas", "Sankranthi", "Bhogi", "Kanuma", "Halloween"};
     private static final Object ACTION_GRID_ROW = new Object();
     private static final Object SETTINGS_GRID = new Object();
+    private static final Object QUICK_SETTINGS_GRID = new Object();
     private static final Object LOCALIZED_ACTIONS = new Object();
     private boolean indiaIdentity;
     private boolean singaporeIdentity;
@@ -69,22 +70,31 @@ public final class MainActivity extends Activity {
         R.drawable.collection_sakura, R.drawable.collection_holi, R.drawable.logo_halloween,
         R.drawable.festival_holi, R.drawable.festival_ugadi, R.drawable.festival_ganesh, R.drawable.festival_onam, R.drawable.festival_shailaputri, R.drawable.festival_brahmacharini, R.drawable.festival_chandraghanta, R.drawable.festival_kushmanda, R.drawable.festival_skandamata, R.drawable.festival_katyayani, R.drawable.festival_kalaratri, R.drawable.festival_mahagauri, R.drawable.festival_siddhidatri,
         R.drawable.season_spring, R.drawable.season_summer, R.drawable.season_monsoon, R.drawable.season_autumn,
-        R.drawable.season_dew, R.drawable.season_winter, R.drawable.logo_japanese_shrine, R.drawable.logo_old_london };
+        R.drawable.season_dew, R.drawable.season_winter, R.drawable.logo_japanese_shrine, R.drawable.logo_old_london,
+        R.drawable.logo_manga };
     private static final String[] ICON_NAMES = {"Pixel", "Midnight", "Diwali", "Christmas", "Sankranthi",
         "Opal", "Bhogi", "Kanuma", "Cherry Blossom", "Diwali · Diyas", "Sankranthi · Harvest pot",
         "Kanuma · Cattle", "Sankranthi · Kite and drum", "Christmas · Snowman",
         "Cherry Blossom · Sakura", "Holi · Collection", "Halloween",
         "Holi", "Ugadi", "Ganesh Chaturthi", "Onam", "Shailaputri", "Brahmacharini", "Chandraghanta", "Kushmanda", "Skandamata", "Katyayani", "Kalaratri", "Mahagauri", "Siddhidatri",
-        "Spring Bloom", "Summer Breeze", "Monsoon Mist", "Autumn Leaves", "Morning Dew", "Winter Frost", "Japanese Shrine", "Old London" };
+        "Spring Bloom", "Summer Breeze", "Monsoon Mist", "Autumn Leaves", "Morning Dew", "Winter Frost", "Japanese Shrine", "Old London", "Manga" };
     private static final String[] FESTIVAL_MARKS = {"🪔", "✦", "🪁", "✦", "✿", "🎃"};
     private static final String[] TABS = {"Messages", "People", "Themes", "Settings"};
     private static final String[] SYMBOLS = {"chat", "people", "grid", "settings"};
     private static final int PICK_WALLPAPER = 1, PICK_FONT = 2, PICK_THEME = 3, UNLOCK = 4, PICK_IMAGE = 5, PICK_CONTACT = 6, SIM_PERMISSION = 7;
+    private static final int PICK_APP_WALLPAPER = 90;
+    private static final String APP_WALLPAPER = "app-wallpaper.webp";
+    private static final String DOCK_TRANSPARENCY = "dockTransparency";
+    private static final int DEFAULT_DOCK_TRANSPARENCY = 36;
+    private static final String DOCK_ANIMATIONS = "dockAnimations";
     private SharedPreferences prefs;
     private JSONArray conversations;
     private FrameLayout root;
     private LinearLayout page;
     private View inboxDockContent;
+    private GradientDrawable liveDockSurface;
+    private View liveDockBlur;
+    private android.graphics.Bitmap customAppWallpaper;
     private View idleAnimationPage;
     private final Runnable cacheIdleAnimationPage = () -> {
         View idle = idleAnimationPage;
@@ -952,7 +962,13 @@ public final class MainActivity extends Activity {
         panel = mix(mode == 3 ? color("#101014") : background, accent, dark ? .16f : .11f);
         ink = color(dark ? "#FAF3FF" : (NewFestival.customArt(scene) ? NewFestival.art(scene).ink() : LIGHT_INKS[scene]));
         muted = dark ? color("#C0AECF") :
-            scene == WorldThemes.OLD_LONDON ? color("#283749") : mix(ink, background, .34f);
+            scene == WorldThemes.OLD_LONDON ? color("#283749") : mix(ink, background, .16f);
+        if (scene == WorldThemes.MANGA) {
+            background = mode == 3 ? Color.BLACK : dark ? color("#141414") : color("#F8F8F8");
+            panel = dark ? color("#222222") : color("#F1F1F1");
+            ink = dark ? color("#FAFAFA") : color("#171717");
+            muted = dark ? color("#C1C1C1") : color("#414141");
+        }
         bright = mix(accent, Color.WHITE, dark ? .42f : .38f);
         face = Typeface.DEFAULT;
         File font = new File(getFilesDir(), "font");
@@ -999,6 +1015,8 @@ public final class MainActivity extends Activity {
         updateScreenPrivacy();
         updateWallpaperMode = null;
         inboxDockContent = null;
+        liveDockSurface = null;
+        liveDockBlur = null;
         threadList = null;
         selectionCountLabel = null;
         if (idleAnimationPage != null) idleAnimationPage.removeCallbacks(cacheIdleAnimationPage);
@@ -1021,7 +1039,7 @@ public final class MainActivity extends Activity {
             root.addView(christmasStage, new FrameLayout.LayoutParams(-1, -1));
         }
         if (screenWallpaper != null) {
-            addLandscape(screenWallpaper, scene, motion() && (tab == 0 || tab == 2 || scene == WorldThemes.JAPANESE_SHRINE || scene == WorldThemes.OLD_LONDON));
+            if (!addAppWallpaper(screenWallpaper)) addLandscape(screenWallpaper, scene, motion() && (tab == 0 || tab == 2 || scene == WorldThemes.JAPANESE_SHRINE || scene == WorldThemes.OLD_LONDON));
             View tint = new View(this);
             screenWallpaper.addView(tint, new FrameLayout.LayoutParams(-1, -1));
             int fadedHeight = switch (tab) {
@@ -1036,7 +1054,6 @@ public final class MainActivity extends Activity {
                 tint.setBackground(full ? screenWallpaperTint() :
                     wallpaperFade(dark
                         ? new int[]{255, 235, 173, 109, 96, 139, 255}
-                        : !dark && usesDarkFestivalPhoto(scene) ? new int[]{255, 250, 230, 174, 174, 220, 255}
                         : new int[]{255, 250, 208, 63, 98, 208, 255},
                         new float[]{0, .10f, .24f, .47f, .64f, .87f, 1}));
                 screenWallpaper.setLayoutParams(new FrameLayout.LayoutParams(-1, full ? -1 : dp(fadedHeight),
@@ -1406,6 +1423,11 @@ public final class MainActivity extends Activity {
     }
 
     private GradientDrawable screenWallpaperTint() {
+        if (scene == WorldThemes.MANGA) {
+            int[] opacity = dark ? new int[]{223, 218, 216, 215, 202, 220}
+                : new int[]{158, 172, 178, 175, 143, 153};
+            return wallpaperFade(opacity, new float[]{0, .14f, .37f, .61f, .83f, 1});
+        }
         if (!dark && scene == WorldThemes.OLD_LONDON) {
             int[] opacity = switch (tab) {
                 case 2 -> new int[]{58, 42, 75, 88, 44, 80};
@@ -1423,24 +1445,14 @@ public final class MainActivity extends Activity {
             };
             return wallpaperFade(opacity, new float[]{0, .14f, .37f, .61f, .83f, 1});
         }
-        if (!dark && usesDarkFestivalPhoto(scene)) {
-            return wallpaperFade(new int[]{224, 225, 229, 218, 172, 210},
-                new float[]{0, .14f, .37f, .61f, .83f, 1});
-        }
-        if (!dark && SeasonalThemes.includes(scene)) {
-            return wallpaperFade(new int[]{208, 226, 224, 209, 167, 202},
-                new float[]{0, .14f, .37f, .61f, .83f, 1});
-        }
-        int[] opacity = switch (tab) {
-            case 2 -> new int[]{135, 110, 160, 131, 88, 144};
-            case 3 -> new int[]{191, 202, 192, 179, 155, 174};
-            default -> new int[]{172, 182, 190, 150, 88, 143};
+        boolean darkArtwork = scene == NewFestival.UGADI || scene == NewFestival.GANESH;
+        int[] opacity = darkArtwork ? new int[]{194, 190, 199, 195, 166, 183} : switch (tab) {
+            case 2 -> new int[]{105, 88, 110, 108, 79, 103};
+            case 3 -> new int[]{148, 136, 148, 144, 118, 139};
+            default -> new int[]{126, 125, 139, 146, 122, 139};
         };
-        return wallpaperFade(opacity, new float[]{0, .14f, .37f, .61f, .83f, 1});
-    }
-
-    private static boolean usesDarkFestivalPhoto(int style) {
-        return style == NewFestival.UGADI || style == NewFestival.GANESH;
+        return wallpaperFade(mix(background, Color.WHITE, .22f), opacity,
+            new float[]{0, .14f, .37f, .61f, .83f, 1});
     }
 
     private GradientDrawable wallpaperFade(int[] opacity, float[] stops) {
@@ -1771,6 +1783,13 @@ public final class MainActivity extends Activity {
         };
         TextView avatar = label(brand == null ? name.substring(0, name.offsetByCodePoints(0, 1)).toUpperCase(Locale.ROOT) : brand[0],
             brand == null || brand[0].length() < 2 ? 19 : brand[0].length() < 5 ? 12 : 9, Color.WHITE, true);
+        if (scene == WorldThemes.MANGA) {
+            avatar.setGravity(Gravity.CENTER);
+            int tone = 25 + index % 4 * 13;
+            avatar.setBackground(shape(Color.rgb(tone, tone, tone), 12));
+            avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            return avatar;
+        }
         if (brand != null) {
             avatar.setGravity(Gravity.CENTER);
             avatar.setBackground(shape(color(brand[1]), 50));
@@ -1786,16 +1805,22 @@ public final class MainActivity extends Activity {
     }
 
     private boolean festivalDockHasBottomLane() {
-        return WorldThemes.includes(scene) ||
+        return dockMotion() && (WorldThemes.includes(scene) && scene != WorldThemes.MANGA ||
             scene == NewFestival.ONAM || scene == NewFestival.GANESH ||
-            (scene >= NewFestival.NAVARATRI && NewFestival.includes(scene));
+            (scene >= NewFestival.NAVARATRI && NewFestival.includes(scene)));
+    }
+
+    private boolean dockMotion() {
+        return prefs.getBoolean(DOCK_ANIMATIONS, true) && motion();
     }
 
     private void dock() {
         if (searching && (tab == 0 || tab == 1)) return;
         FrameLayout dock = new FrameLayout(this);
         boolean floating = glassDockEnabled();
-        dock.setBackground(floating ? translucentDock() : glass(36, false));
+        boolean blur = floating && inboxDockContent != null && android.os.Build.VERSION.SDK_INT >= 31;
+        liveDockSurface = floating ? translucentDock() : null;
+        if (!blur) dock.setBackground(floating ? liveDockSurface : glass(36, false));
         dock.setElevation(dp(9));
         boolean innerLane = festivalDockHasBottomLane();
         FrameLayout.LayoutParams dockParams = new FrameLayout.LayoutParams(contentWidth(560, 32), dp(innerLane ? 87 : 66),
@@ -1803,13 +1828,15 @@ public final class MainActivity extends Activity {
         dockParams.setMargins(dp(16), 0, dp(16), dp(9));
         root.addView(dock, dockParams);
         dock.setClipChildren(false);
-        if (floating && inboxDockContent != null && android.os.Build.VERSION.SDK_INT >= 31) {
+        if (blur) {
             View backdrop = new DockGlassBackdrop(this, inboxDockContent);
             backdrop.setBackground(shape(Color.TRANSPARENT, 34));
             backdrop.setClipToOutline(true);
+            liveDockBlur = backdrop;
+            backdrop.setAlpha(dockBlurAlpha(dockTransparency()));
             dock.addView(backdrop, new FrameLayout.LayoutParams(-1, -1));
             View finish = new View(this);
-            finish.setBackground(translucentDock());
+            finish.setBackground(liveDockSurface);
             dock.addView(finish, new FrameLayout.LayoutParams(-1, -1));
         }
 
@@ -1825,7 +1852,7 @@ public final class MainActivity extends Activity {
         LinearLayout buttons = row();
         buttons.setPadding(dp(6), 0, dp(6), 0);
         dock.addView(buttons, new FrameLayout.LayoutParams(-1, innerLane ? dp(59) : -1));
-        if (motion() && (scene == FestivalCalendar.DIWALI || scene == FestivalCalendar.CHRISTMAS)) {
+        if (dockMotion() && (scene == FestivalCalendar.DIWALI || scene == FestivalCalendar.CHRISTMAS)) {
             buttons.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         }
         for (int index = 0; index < TABS.length; index++) {
@@ -1844,31 +1871,37 @@ public final class MainActivity extends Activity {
             click(item, () -> navigate(destination));
         }
 
+        if (dockMotion()) addDockOrnaments(dock, innerLane);
+        int from = previousTab;
+        animateDockSelection(buttons, lens, lensSize, lensShape, from);
+    }
+
+    private void addDockOrnaments(FrameLayout dock, boolean innerLane) {
         if (scene == FestivalCalendar.CHRISTMAS) {
-            View sleigh = new SeasonalDockBorder(this, true, motion());
+            View sleigh = new SeasonalDockBorder(this, true, true);
             sleigh.setElevation(dp(10));
             root.addView(sleigh, new FrameLayout.LayoutParams(contentWidth(592, 0), dp(100),
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
         } else if (scene == FestivalCalendar.DIWALI) {
-            dock.addView(new SeasonalDockBorder(this, false, motion()), new FrameLayout.LayoutParams(-1, -1));
+            dock.addView(new SeasonalDockBorder(this, false, true), new FrameLayout.LayoutParams(-1, -1));
         } else if (scene == FestivalCalendar.BHOGI) {
             FrameLayout.LayoutParams fireSize = new FrameLayout.LayoutParams(dp(45), dp(30),
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
             fireSize.bottomMargin = -dp(6);
-            dock.addView(new BhogiFire(this, motion()), fireSize);
+            dock.addView(new BhogiFire(this, true), fireSize);
         }
-        if (WorldThemes.includes(scene)) {
+        if (WorldThemes.includes(scene) && scene != WorldThemes.MANGA) {
             var size = new FrameLayout.LayoutParams(-1, dp(24), Gravity.BOTTOM);
             size.setMargins(dp(18), 0, dp(18), dp(3));
             View ornament = switch (scene) {
-                case WorldThemes.JAPANESE_SHRINE -> new ShrineScene.Dock(this, motion());
-                case WorldThemes.OLD_LONDON -> new LondonScene.Dock(this, motion());
-                default -> new WorldThemes.Dock(this, scene, motion());
+                case WorldThemes.JAPANESE_SHRINE -> new ShrineScene.Dock(this, true);
+                case WorldThemes.OLD_LONDON -> new LondonScene.Dock(this, true);
+                default -> new WorldThemes.Dock(this, scene, true);
             };
             dock.addView(ornament, size);
         }
         if (NewFestival.includes(scene) && scene != NewFestival.UGADI) {
-            View ornament = new FestivalScenes.Dock(this, scene, motion());
+            View ornament = new FestivalScenes.Dock(this, scene, true);
             FrameLayout.LayoutParams size = new FrameLayout.LayoutParams(contentWidth(580, 44), dp(43),
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
             if (innerLane) {
@@ -1883,7 +1916,10 @@ public final class MainActivity extends Activity {
                 root.addView(ornament, size);
             }
         }
-        int from = previousTab;
+    }
+
+    private void animateDockSelection(LinearLayout buttons, View lens, FrameLayout.LayoutParams lensSize,
+                                      GradientDrawable lensShape, int from) {
         int destination = tab;
         previousTab = -1;
         buttons.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
@@ -2331,8 +2367,10 @@ public final class MainActivity extends Activity {
         Landscape backdrop;
         int storedWallpaper = conversationWallpaper(chat);
         int artwork = storedWallpaper < 0 ? scene : storedWallpaper;
+        boolean appPhoto = wallpaper.isEmpty() && storedWallpaper < 0 && addAppWallpaper(wallpaperLayer);
+        boolean themeArtwork = wallpaper.isEmpty() && !appPhoto;
         if (wallpaper.isEmpty()) {
-            backdrop = addLandscape(wallpaperLayer, artwork, motion());
+            backdrop = themeArtwork ? addLandscape(wallpaperLayer, artwork, motion()) : null;
         } else {
             backdrop = null;
             ImageView photo = new ImageView(this);
@@ -2343,9 +2381,11 @@ public final class MainActivity extends Activity {
         View scrim = new View(this);
         scrim.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         scrim.setBackground(wallpaperFade(
-            dark && wallpaper.isEmpty() && NewFestival.customArt(artwork)
+            dark && artwork == WorldThemes.MANGA && themeArtwork
+                ? new int[]{255, 206, 182, 182, 197, 225, 255}
+                : dark && themeArtwork && NewFestival.customArt(artwork)
                 ? new int[]{255, 126, 70, 61, 88, 165, 218}
-                : !dark && wallpaper.isEmpty() && (usesDarkFestivalPhoto(artwork) || SeasonalThemes.includes(artwork))
+                : !dark && themeArtwork && SeasonalThemes.includes(artwork)
                     ? new int[]{255, 224, 215, 210, 173, 235, 255}
                     : dark ? new int[]{255, 125, 0, 0, 116, 242, 255} : new int[]{255, 83, 0, 0, 78, 218, 255},
             new float[]{0, .06f, .19f, .53f, .76f, .96f, 1}));
@@ -2626,8 +2666,16 @@ public final class MainActivity extends Activity {
         LinearLayout bubble = column();
         bubble.setTag(message.has("smsId") ? Long.valueOf(message.optLong("smsId")) : message);
         bubble.setPadding(dp(14), dp(9), dp(14), dp(6));
-        bubble.setBackground(glass(22, outgoing));
-        int bubbleInk = outgoing ? color("#1E1023") : ink;
+        GradientDrawable bubblePaper = glass(22, outgoing);
+        if (scene == WorldThemes.MANGA) {
+            float corner = dp(12);
+            float tip = dp(2);
+            bubblePaper.setCornerRadii(new float[]{corner, corner, corner, corner,
+                outgoing ? tip : corner, outgoing ? tip : corner,
+                outgoing ? corner : tip, outgoing ? corner : tip});
+        }
+        bubble.setBackground(bubblePaper);
+        int bubbleInk = outgoing ? color(scene == WorldThemes.MANGA ? "#171717" : "#1E1023") : ink;
         TextView body = label(message.optString("body"), 16, bubbleInk, false);
         body.setMaxWidth(dp(Math.max(104, Math.min(wideWindow() ? 460 : 258,
             getResources().getConfiguration().screenWidthDp - 62))));
@@ -4106,6 +4154,8 @@ public final class MainActivity extends Activity {
         LinearLayout content = scrollBody();
         ((ScrollView) content.getParent()).setId(android.R.id.list);
         activeThemePreview(content);
+        actionTile(content, "Custom app wallpaper", appWallpaper().isFile() ? "Photo in use" : "Choose a photo",
+            this::appWallpaperSettings);
         section(content, "Featured themes");
         cards(content, WALLPAPERS, 0, scene, this::applyTheme);
         section(content, "Seasonal themes");
@@ -4120,9 +4170,9 @@ public final class MainActivity extends Activity {
             WorldThemes.art(WorldThemes.MID_AUTUMN).name()}, LunarNewYear.SCENE, scene, this::applyTheme);
         section(content, "Scenic themes");
         cards(content, new String[]{WorldThemes.art(WorldThemes.JAPANESE_SHRINE).name(),
-            WorldThemes.art(WorldThemes.OLD_LONDON).name()},
+            WorldThemes.art(WorldThemes.OLD_LONDON).name(), WorldThemes.art(WorldThemes.MANGA).name()},
             WorldThemes.JAPANESE_SHRINE, scene, this::applyTheme);
-        if (festival >= 0 || scene == LunarNewYear.SCENE || WorldThemes.includes(scene)) {
+        if (festival >= 0 || scene == LunarNewYear.SCENE || WorldThemes.includes(scene) && scene != WorldThemes.MANGA) {
             actionTile(content, "End festival theme", "Return to your featured theme", () ->
                 applyTheme(FestivalReceiver.featuredScene(prefs)));
         }
@@ -4255,8 +4305,10 @@ public final class MainActivity extends Activity {
         FrameLayout preview = new FrameLayout(this);
         preview.setBackground(shape(panel, 24));
         preview.setClipToOutline(true);
-        Landscape liveArtwork = addLandscape(preview, scene, motion());
-        if (scene == WorldThemes.JAPANESE_SHRINE) liveArtwork.enableShrinePreview();
+        if (!addAppWallpaper(preview)) {
+            Landscape liveArtwork = addLandscape(preview, scene, motion());
+            if (scene == WorldThemes.JAPANESE_SHRINE) liveArtwork.enableShrinePreview();
+        }
 
         View shade = new View(this);
         shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
@@ -4269,6 +4321,7 @@ public final class MainActivity extends Activity {
             : festival >= 0 && scene >= NewFestival.NAVARATRI ? NewFestival.navaratriCaption(scene) : "Active theme";
         caption.addView(label(ui(captionText), 12, Color.WHITE, false));
         String label = scene < WALLPAPERS.length ? WALLPAPERS[scene] : festivalName(scene);
+        if (customAppWallpaper != null) label = "Custom wallpaper";
         caption.addView(label(ui(label), 23, Color.WHITE, true));
         preview.addView(caption, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         content.addView(preview, new LinearLayout.LayoutParams(-1, dp(144)));
@@ -4350,7 +4403,7 @@ public final class MainActivity extends Activity {
         if (indiaIdentity) actionTile(content, "SMS Security & TRAI India", "Pixel Identity and sender headers", this::pixelIdentitySettings);
         if (singaporeIdentity) actionTile(content, "Singapore Sender ID Registry", "gov.sg and SMS safety", this::singaporeSenderGuide);
         actionTile(content, "App language", selectedAppLanguage(), this::appLanguage);
-        actionTile(content, "App permissions", "What Pixel SMS accesses and why", this::appPermissions);
+        actionTile(content, "Customization", "Dock glass, transparency and animations", this::customization);
         actionTile(content, "Scheduled SMS", "View or cancel scheduled texts", this::scheduledMessages);
         actionTile(content, "Recently deleted", "Restore within 30 days", this::recentlyDeleted);
         actionTile(content, "About Pixel SMS", "Pixel SMS for Android", this::about);
@@ -4712,7 +4765,7 @@ public final class MainActivity extends Activity {
 
     private void quickSettings() {
         LinearLayout content = sheet("Quick Settings");
-        content.setTag(SETTINGS_GRID);
+        content.setTag(QUICK_SETTINGS_GRID);
         quickSettingTile(content, "Full background", "fullBackground", true);
         quickSettingTile(content, "Liquid glass dock", "liquidGlassDock", false);
         quickSettingTile(content, "Animations", "animation", true);
@@ -4722,15 +4775,158 @@ public final class MainActivity extends Activity {
         showSheet(content);
     }
 
+    private CharSequence quickStatus(boolean on) {
+        android.text.SpannableString text = new android.text.SpannableString(on ? "ON" : "OFF");
+        int tint = color(on ? (dark ? "#79E3A1" : "#176B38") : (dark ? "#FF9296" : "#A4232B"));
+        text.setSpan(new android.text.style.ForegroundColorSpan(tint), 0, 1,
+            android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return text;
+    }
+
+    private void customization() {
+        LinearLayout content = sheet("Customization");
+        content.setTag(SETTINGS_GRID);
+        LinearLayout glassTile = actionTile(content, "Liquid glass dock", "OFF", null);
+        LinearLayout motionTile = actionTile(content, "Dock animations", "OFF", null);
+        LinearLayout transparencyHeader = row();
+        transparencyHeader.setGravity(Gravity.CENTER_VERTICAL);
+        TextView value = label("", 14, ink, true);
+        transparencyHeader.addView(value, new LinearLayout.LayoutParams(0, -2, 1));
+        android.widget.SeekBar slider = dockTransparencySlider();
+        slider.setMax(100);
+        slider.setProgress(dockTransparency());
+        View reset = iconButton("restore", ui("Reset dock transparency"), () -> {
+            slider.setProgress(DEFAULT_DOCK_TRANSPARENCY);
+            saveDockTransparency(DEFAULT_DOCK_TRANSPARENCY);
+        });
+        transparencyHeader.addView(reset, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        content.addView(transparencyHeader, new LinearLayout.LayoutParams(-1, -2));
+        content.addView(slider, new LinearLayout.LayoutParams(-1, dp(48)));
+
+        FrameLayout preview = new FrameLayout(this);
+        preview.setBackground(shape(background, 20));
+        preview.setClipToOutline(true);
+        if (!addAppWallpaper(preview)) addLandscape(preview, scene, false);
+        LinearLayout sample = row();
+        sample.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout.LayoutParams sampleSize = new FrameLayout.LayoutParams(-1, dp(54), Gravity.BOTTOM);
+        sampleSize.setMargins(dp(10), 0, dp(10), dp(10));
+        preview.addView(sample, sampleSize);
+        for (String symbol : SYMBOLS) {
+            FrameLayout cell = new FrameLayout(this);
+            View icon = decoratedGlyph(symbol, ink);
+            icon.setBackground(shape(panel, 12));
+            icon.setPadding(dp(5), dp(5), dp(5), dp(5));
+            cell.addView(icon, new FrameLayout.LayoutParams(dp(31), dp(31), Gravity.CENTER));
+            sample.addView(cell, new LinearLayout.LayoutParams(0, -1, 1));
+        }
+        content.addView(preview, new LinearLayout.LayoutParams(-1, dp(116)));
+        GradientDrawable previewGlass = translucentDock();
+        Runnable updatePreview = () -> {
+            boolean enabled = glassDockEnabled();
+            slider.setEnabled(enabled);
+            setDockTileState(glassTile, enabled);
+            setDockTileState(motionTile, prefs.getBoolean(DOCK_ANIMATIONS, true));
+            value.setText(ui("Dock transparency") + " · " + slider.getProgress() + "%");
+            sample.setBackground(enabled ? previewGlass : glass(36, false));
+        };
+        updatePreview.run();
+        click(glassTile, () -> {
+            prefs.edit().putBoolean("liquidGlassDock", !glassDockEnabled()).apply();
+            updatePreview.run();
+            renderKeepingThreadScroll();
+        });
+        click(motionTile, () -> {
+            boolean enabled = !prefs.getBoolean(DOCK_ANIMATIONS, true);
+            prefs.edit().putBoolean(DOCK_ANIMATIONS, enabled).apply();
+            setDockTileState(motionTile, enabled);
+            renderKeepingThreadScroll();
+        });
+        slider.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            private boolean dragging;
+
+            @Override public void onProgressChanged(android.widget.SeekBar bar, int progress, boolean fromUser) {
+                bar.invalidate();
+                value.setText(ui("Dock transparency") + " · " + progress + "%");
+                previewGlass.setColors(dockColors(progress));
+                if (liveDockSurface != null) liveDockSurface.setColors(dockColors(progress));
+                if (liveDockBlur != null) liveDockBlur.setAlpha(dockBlurAlpha(progress));
+                if (fromUser && !dragging) saveDockTransparency(progress);
+            }
+
+            @Override public void onStartTrackingTouch(android.widget.SeekBar bar) { dragging = true; }
+
+            @Override public void onStopTrackingTouch(android.widget.SeekBar bar) {
+                dragging = false;
+                saveDockTransparency(bar.getProgress());
+            }
+        });
+        showSheet(content);
+    }
+
+    private void setDockTileState(LinearLayout tile, boolean enabled) {
+        tile.setActivated(enabled);
+        ((TextView) tile.getChildAt(tile.getChildCount() - 1)).setText(quickStatus(enabled));
+    }
+
+    private android.widget.SeekBar dockTransparencySlider() {
+        android.widget.SeekBar slider = new android.widget.SeekBar(this) {
+            private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+            @Override protected synchronized void onDraw(android.graphics.Canvas canvas) {
+                float left = getPaddingLeft();
+                float right = getWidth() - getPaddingRight();
+                float y = getHeight() / 2f;
+                float position = left + (right - left) * getProgress() / getMax();
+                canvas.save();
+                if (getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) {
+                    canvas.scale(-1f, 1f, getWidth() / 2f, y);
+                }
+                int gap = dp(8);
+                drawTrack(canvas, left, position - gap, y, getCurrentTextTint(), dp(10));
+                drawTrack(canvas, position + gap, right, y, alpha(muted, isEnabled() ? 96 : 45), dp(10));
+                if (right - position > dp(16)) {
+                    paint.setColor(alpha(ink, isEnabled() ? 160 : 70));
+                    canvas.drawCircle(right - dp(4), y, dp(2), paint);
+                }
+                paint.setColor(getCurrentTextTint());
+                float halfWidth = dp(isPressed() ? 2 : 3);
+                canvas.drawRoundRect(position - halfWidth, y - dp(14), position + halfWidth, y + dp(14),
+                    halfWidth, halfWidth, paint);
+                canvas.restore();
+            }
+
+            private int getCurrentTextTint() {
+                return isEnabled() ? mix(accent, ink, .30f) : alpha(muted, 95);
+            }
+
+            private void drawTrack(android.graphics.Canvas canvas, float left, float right,
+                                   float y, int tint, int height) {
+                if (right <= left) return;
+                paint.setColor(tint);
+                float radius = Math.min(height / 2f, (right - left) / 2f);
+                canvas.drawRoundRect(left, y - height / 2f, right, y + height / 2f, radius, radius, paint);
+            }
+        };
+        slider.setThumb(null);
+        slider.setProgressDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        slider.setPadding(dp(10), 0, dp(10), 0);
+        slider.setContentDescription(ui("Dock transparency"));
+        return slider;
+    }
+
     private void quickSettingTile(LinearLayout content, String title, String key, boolean fallback) {
         LinearLayout tile = actionTile(content, title, enabled(key, fallback), null);
         TextView status = (TextView) tile.getChildAt(tile.getChildCount() - 1);
         tile.setActivated(prefs.getBoolean(key, fallback));
+        boolean quick = content.getTag() == QUICK_SETTINGS_GRID;
+        if (quick) status.setText(quickStatus(prefs.getBoolean(key, fallback)));
         click(tile, () -> {
             boolean on = !prefs.getBoolean(key, fallback);
             prefs.edit().putBoolean(key, on).apply();
             tile.setActivated(on);
-            status.setText(ui(enabled(key, fallback)));
+            status.setText(quick ? quickStatus(on) : ui(enabled(key, fallback)));
+            if ("liquidGlassDock".equals(key)) renderKeepingThreadScroll();
             if ("secure".equals(key)) {
                 updateScreenPrivacy();
                 android.view.Window window = glassDialog.getWindow();
@@ -4845,6 +5041,7 @@ public final class MainActivity extends Activity {
             "Block senders or enable on-device detection from Spam & blocked. App Lock uses Android credentials or biometrics. Screen privacy limits screenshots.");
         aboutFeature(content, "Make it yours",
             "Choose Light, Dark, or AMOLED. Try animated featured, festival, and seasonal themes, Material You colors, custom palettes, fonts, icons, and conversation wallpapers.");
+        actionTile(content, "App permissions", "What Pixel SMS accesses and why", () -> replaceIdentitySheet(this::appPermissions));
         actionTile(content, "Privacy policy", "How Pixel SMS handles your data", this::privacyPolicy);
         actionTile(content, "Translation information", "Powered by Google Translate", () -> replaceIdentitySheet(this::translationInformation));
         actionTile(content, "Font licenses", "Credits and license text", this::fontLicenses);
@@ -4999,6 +5196,68 @@ public final class MainActivity extends Activity {
 
     private static boolean validColor(String value) { return value.matches("#[0-9a-fA-F]{6}"); }
 
+    private File appWallpaper() {
+        return new File(getFilesDir(), APP_WALLPAPER);
+    }
+
+    private boolean addAppWallpaper(FrameLayout host) {
+        if (customAppWallpaper == null && appWallpaper().isFile()) {
+            customAppWallpaper = android.graphics.BitmapFactory.decodeFile(appWallpaper().getPath());
+        }
+        if (customAppWallpaper == null) return false;
+        ImageView image = new ImageView(this);
+        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        image.setImageBitmap(customAppWallpaper);
+        host.addView(image, new FrameLayout.LayoutParams(-1, -1));
+        return true;
+    }
+
+    private void appWallpaperSettings() {
+        LinearLayout content = sheet("Custom app wallpaper");
+        content.addView(label(ui("Use a photo across the app. Individual chat wallpapers take priority."),
+            14, ink, false));
+        boolean hasPhoto = appWallpaper().isFile();
+        actionTile(content, hasPhoto ? "Replace photo" : "Choose a photo", null, () -> {
+            glassDialog.dismiss();
+            pick(PICK_APP_WALLPAPER, "image/*");
+        });
+        if (hasPhoto) actionTile(content, "Use theme wallpaper", null, () -> {
+            if (!appWallpaper().delete() && appWallpaper().isFile()) {
+                toast("Could not remove wallpaper");
+                return;
+            }
+            customAppWallpaper = null;
+            glassDialog.dismiss();
+            renderKeepingThreadScroll();
+        });
+        showSheet(content);
+    }
+
+    private void saveAppWallpaper(byte[] bytes) throws java.io.IOException {
+        android.graphics.Bitmap wallpaper = android.graphics.ImageDecoder.decodeBitmap(
+            android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes)), (decoder, info, source) -> {
+                int width = info.getSize().getWidth();
+                int height = info.getSize().getHeight();
+                if ((long) width * height > 40_000_000) throw new IllegalArgumentException("Photo is too large");
+                float scale = Math.min(1f, 1600f / Math.max(width, height));
+                decoder.setTargetSize(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
+                decoder.setAllocator(android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE);
+            });
+        java.nio.file.Path staged = Files.createTempFile(getFilesDir().toPath(), "wallpaper-", ".webp");
+        try {
+            try (java.io.OutputStream output = Files.newOutputStream(staged)) {
+                if (!wallpaper.compress(android.graphics.Bitmap.CompressFormat.WEBP_LOSSY, 90, output)) {
+                    throw new java.io.IOException("Could not save wallpaper");
+                }
+            }
+            Files.move(staged, appWallpaper().toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            customAppWallpaper = wallpaper;
+        } finally {
+            Files.deleteIfExists(staged);
+        }
+    }
+
     private void pick(int request, String mime) {
         Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime);
         try {
@@ -5044,6 +5303,8 @@ public final class MainActivity extends Activity {
                         java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                     prefs.edit().putString("font", "Custom").apply();
                 } finally { staged.delete(); }
+            } else if (request == PICK_APP_WALLPAPER) {
+                saveAppWallpaper(bytes);
             } else if ((request == PICK_WALLPAPER || request == PICK_IMAGE) && selectedChat >= 0) {
                 android.graphics.BitmapFactory.Options options = new android.graphics.BitmapFactory.Options();
                 options.inJustDecodeBounds = true;
@@ -5198,7 +5459,7 @@ public final class MainActivity extends Activity {
         }
         LinearLayout tile = column();
         tile.setGravity(Gravity.CENTER_HORIZONTAL);
-        boolean settingsTile = content.getTag() == SETTINGS_GRID;
+        boolean settingsTile = content.getTag() == SETTINGS_GRID || content.getTag() == QUICK_SETTINGS_GRID;
         tile.setPadding(dp(7), dp(settingsTile ? 7 : 10), dp(7), dp(settingsTile ? 7 : 9));
         tile.setMinimumHeight(dp(86));
         boolean selected = "Selected".equals(detail) || detail != null && detail.endsWith("✓");
@@ -5257,6 +5518,9 @@ public final class MainActivity extends Activity {
             case "Haptic feedback" -> "vibrate";
             case "Screen privacy", "App lock", "App permissions", "Open Android app settings" -> "lock";
             case "About Pixel SMS" -> "info";
+            case "Customization" -> "settings";
+            case "Dock animations" -> "sparkle";
+            case "Custom app wallpaper", "Replace photo", "Use theme wallpaper" -> "image";
             case "SMS Security & TRAI India", "Spam" -> "shield";
             case "Blocked" -> "lock";
             case "Filter conversations", "Category", "Personal", "OTP", "Updates" -> "filter";
@@ -5310,6 +5574,15 @@ public final class MainActivity extends Activity {
     }
 
     private View decoratedGlyph(String icon, int tint) {
+        if (scene == WorldThemes.MANGA) {
+            String artwork = switch (icon) {
+                case "chat" -> "manga_chat";
+                case "grid" -> "manga_grid";
+                default -> icon;
+            };
+            int tone = Math.round(Color.luminance(tint) * 255);
+            return new Glyph(this, artwork, Color.rgb(tone, tone, tone), true);
+        }
         if (scene == WorldThemes.OLD_LONDON && !icon.equals("back") && !icon.equals("close")) {
             String londonIcon = switch (icon) {
                 case "chat" -> "london_post";
@@ -5517,17 +5790,39 @@ public final class MainActivity extends Activity {
         return prefs.getBoolean("liquidGlassDock", false);
     }
 
+    private int dockTransparency() {
+        return Math.max(0, Math.min(100, prefs.getInt(DOCK_TRANSPARENCY, DEFAULT_DOCK_TRANSPARENCY)));
+    }
+
+    private void saveDockTransparency(int progress) {
+        prefs.edit().putInt(DOCK_TRANSPARENCY, progress).apply();
+    }
+
+    private float dockBlurAlpha(int transparency) {
+        return .75f * (1f - transparency / 100f);
+    }
+
+    private int[] dockColors(int transparency) {
+        int opacity = Math.round(255 * (1f - transparency / 100f));
+        return new int[]{alpha(mix(panel, Color.WHITE, dark ? .23f : .72f), opacity),
+            alpha(mix(panel, background, .32f), opacity)};
+    }
+
     private GradientDrawable translucentDock() {
-        int top = mix(panel, Color.WHITE, dark ? .16f : .78f);
-        int bottom = mix(background, accent, dark ? .12f : .16f);
         GradientDrawable surface = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-            new int[]{alpha(top, dark ? 157 : 176), alpha(bottom, dark ? 127 : 149)});
+            dockColors(dockTransparency()));
         surface.setCornerRadius(dp(36));
         surface.setStroke(Math.max(1, dp(1)), alpha(dark ? bright : Color.WHITE, dark ? 104 : 230));
         return surface;
     }
 
     private GradientDrawable glass(int radius, boolean highlighted) {
+        if (scene == WorldThemes.MANGA) {
+            int fill = highlighted ? color("#E1E1E1") : panel;
+            GradientDrawable paper = shape(fill, Math.min(radius, 12));
+            paper.setStroke(dp(1), highlighted || !dark ? color("#242424") : color("#858585"));
+            return paper;
+        }
         int top = highlighted ? mix(bright, Color.WHITE, .42f) : mix(panel, Color.WHITE, dark ? .17f : .70f);
         int bottom = highlighted ? bright : mix(panel, background, .36f);
         GradientDrawable glass = new GradientDrawable(GradientDrawable.Orientation.TL_BR,

@@ -2,6 +2,8 @@
 
 Choose a theme in the app's Themes tab. Screenshots and clips use sample conversations and fictional numbers.
 
+Use Old London as the visual reference for future themes. Build an illustrated scene with layered depth, recognizable landmarks, and motion that fits the setting.
+
 ## Purple Night
 
 <img src="Themes/01-purple-night.png" width="260" alt="Purple Night inbox">

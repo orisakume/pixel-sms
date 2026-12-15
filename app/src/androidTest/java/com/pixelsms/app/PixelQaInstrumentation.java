@@ -10,6 +10,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.provider.Telephony;
@@ -41,6 +42,9 @@ public final class PixelQaInstrumentation extends Instrumentation {
     private boolean motionOnly;
     private boolean scheduledLive;
     private boolean translationPacks;
+    private boolean customizationOnly;
+    private boolean lightThemesOnly;
+    private boolean applyManga;
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
@@ -52,6 +56,9 @@ public final class PixelQaInstrumentation extends Instrumentation {
         motionOnly = arguments != null && "true".equals(arguments.getString("motionOnly"));
         scheduledLive = arguments != null && "true".equals(arguments.getString("scheduledLive"));
         translationPacks = arguments != null && "true".equals(arguments.getString("translationPacks"));
+        customizationOnly = arguments != null && "true".equals(arguments.getString("customizationOnly"));
+        lightThemesOnly = arguments != null && "true".equals(arguments.getString("lightThemesOnly"));
+        applyManga = arguments != null && "true".equals(arguments.getString("applyManga"));
         start();
     }
 
@@ -81,13 +88,36 @@ public final class PixelQaInstrumentation extends Instrumentation {
             return;
         }
         baseline = prefs.getAll();
+        if (applyManga) {
+            exerciseMangaOnDevice(outcome);
+            return;
+        }
         try {
-            prefs.edit().putBoolean("lock", false).putBoolean("smsSetupSeen", true)
+            if (!customizationOnly) prefs.edit().putBoolean("lock", false).putBoolean("smsSetupSeen", true)
                 .putBoolean("otpCleanup", false).putString("deviceSmsState", "{}").apply();
             activity = (MainActivity) startActivitySync(new Intent(context, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             waitForIdleSync();
             if (motionOnly) exerciseMotionTiming();
+            else if (lightThemesOnly) runChecked(this::exerciseLightWallpapers);
+            else if (customizationOnly) runChecked(() -> {
+                exerciseAppPermissions();
+                render(3);
+                clickLabel("Quick Settings");
+                boolean glass = prefs.getBoolean("liquidGlassDock", false);
+                checkQuickStatus(glass ? "ON" : "OFF");
+                clickDialogLabel("Liquid glass dock");
+                checkQuickStatus(glass ? "OFF" : "ON");
+                clickDialogLabel("Liquid glass dock");
+                ((android.app.Dialog) get(activity, "glassDialog")).dismiss();
+                report.append("Quick Settings toggled the glass dock and styled the O in ON and OFF.\n");
+                exerciseCustomization();
+                try {
+                    exerciseAppWallpaper();
+                } catch (java.io.IOException error) {
+                    throw new AssertionError(error);
+                }
+            });
             else {
                 if (testKeyboard) exerciseVisibleKeyboard();
                 exerciseCopyOtpFromChat();
@@ -110,13 +140,56 @@ public final class PixelQaInstrumentation extends Instrumentation {
             report.append("FAILED: ").append(failure).append('\n');
             status = Activity.RESULT_CANCELED;
         } finally {
-            SmsNotifications.cancel(context, FIXTURE_SENDER);
-            restorePreferences();
-            FestivalReceiver.refresh(context, prefs);
+            if (customizationOnly) {
+                restorePreferenceKeys(new String[]{"liquidGlassDock", "dockTransparency", "dockAnimations"});
+            } else {
+                SmsNotifications.cancel(context, FIXTURE_SENDER);
+                restorePreferences();
+                FestivalReceiver.refresh(context, prefs);
+            }
             if (activity != null) runOnMainSync(activity::finish);
         }
         outcome.putString("stream", "\n" + report);
         finish(status, outcome);
+    }
+
+    private void exerciseMangaOnDevice(Bundle outcome) {
+        int result = Activity.RESULT_CANCELED;
+        try {
+            activity = (MainActivity) startActivitySync(new Intent(context, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            waitForIdleSync();
+            runChecked(() -> {
+                render(2);
+                expect(hasLabel((View) get(activity, "root"), "Manga"), "Manga theme is missing from the picker");
+                prefs.edit().putInt("iconOverride", -1).apply();
+                invoke("applyTheme", new Class<?>[]{int.class}, WorldThemes.MANGA);
+                for (int tab : new int[]{0, 1, 2, 3}) {
+                    render(tab);
+                    expect((int) get(activity, "scene") == WorldThemes.MANGA, "Manga was not active");
+                    for (String name : new String[]{"background", "panel", "ink", "muted"}) {
+                        int tone = (int) get(activity, name);
+                        expect(Color.red(tone) == Color.green(tone) && Color.green(tone) == Color.blue(tone),
+                            "Manga palette got a color tint");
+                    }
+                }
+                var sample = new android.widget.LinearLayout(activity);
+                View bubble = (View) invoke("addBubble", new Class<?>[]{android.widget.LinearLayout.class, JSONObject.class},
+                    sample, chat("Sample", "A quiet evening", "SMS", "Personal", false).optJSONArray("messages").optJSONObject(0));
+                expect(bubble.getBackground() instanceof android.graphics.drawable.GradientDrawable, "Manga bubble missing");
+                expect(context.getPackageManager().getComponentEnabledSetting(new android.content.ComponentName(
+                    context, "com.pixelsms.app.Manga")) == android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    "Manga launcher icon was not enabled");
+                render(0);
+            });
+            outcome.putString("stream", "\nManga applied on the device. All four tabs, chat bubble and launcher icon checked.\n");
+            result = Activity.RESULT_OK;
+        } catch (Throwable failure) {
+            outcome.putString("stream", failure.toString());
+        } finally {
+            if (activity != null) runOnMainSync(activity::finish);
+            finish(result, outcome);
+        }
     }
 
     private void verifyScheduledDelivery(Bundle outcome) {
@@ -324,7 +397,9 @@ public final class PixelQaInstrumentation extends Instrumentation {
         expect(hasLabel(dialogContent(), "Interface language") && hasLabel(dialogContent(), "Translation packs"),
             "App language must group interface and message translation settings");
         ((android.app.Dialog) get(activity, "glassDialog")).dismiss();
-        clickLabel("App permissions");
+        expect(!hasLabel((View) get(activity, "root"), "App permissions"), "Permissions should live under About");
+        clickLabel("About Pixel SMS");
+        clickDialogLabel("App permissions");
         try {
             View page = dialogContent();
             for (String label : new String[]{"SMS and MMS", "Contacts", "Phone and SIM information", "Notifications",
@@ -595,6 +670,7 @@ public final class PixelQaInstrumentation extends Instrumentation {
             exerciseResponsiveLayout();
             exerciseTrashAndSelection();
             exerciseSettings();
+            exerciseCustomization();
             exerciseFileImports();
             exerciseTyping();
             exerciseComposerRefresh();
@@ -664,9 +740,41 @@ public final class PixelQaInstrumentation extends Instrumentation {
         catch (ReflectiveOperationException error) { throw new AssertionError(error); }
     }
 
+    private void exerciseLightWallpapers() {
+        Object original = get(activity, "conversations");
+        Bitmap bitmap = Bitmap.createBitmap(360, 800, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        try {
+            set(activity, "conversations", conversations());
+            prefs.edit().putInt("mode", 1).putBoolean("autoFestival", false).putBoolean("autoSeason", false)
+                .putBoolean("animation", false).apply();
+            int renders = 0;
+            for (int scene = 0; scene <= WorldThemes.MANGA; scene++) {
+                if (scene > SeasonalThemes.WINTER && scene < LunarNewYear.SCENE) continue;
+                for (boolean full : new boolean[]{true, false}) {
+                    prefs.edit().putInt("scene", scene).putBoolean("fullBackground", full).apply();
+                    for (int tab : new int[]{0, 2, 3}) {
+                        render(tab);
+                        expect((int) get(activity, "scene") == scene, "Wrong Light-mode scene");
+                        View screen = (View) get(activity, "root");
+                        screen.measure(View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY));
+                        screen.layout(0, 0, 360, 800);
+                        screen.draw(canvas);
+                        renders++;
+                    }
+                }
+            }
+            report.append(renders).append(" Light-mode renders across Messages, Themes and Settings with both background modes.\n");
+        } finally {
+            bitmap.recycle();
+            set(activity, "conversations", original);
+        }
+    }
+
     private void exerciseMatrix() {
         int[] icons = (int[]) get(null, "ICONS");
-        int themes = WorldThemes.OLD_LONDON + 1;
+        int themes = WorldThemes.MANGA + 1;
         Bitmap londonFrame = Bitmap.createBitmap(360, 520, Bitmap.Config.ARGB_8888);
         Canvas londonCanvas = new Canvas(londonFrame);
         var londonPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
@@ -1286,7 +1394,9 @@ public final class PixelQaInstrumentation extends Instrumentation {
             prefs.edit().putBoolean(keys[i], false).apply();
             render(3);
             clickLabel("Quick Settings");
+            checkQuickStatus("OFF");
             clickDialogLabel(names[i]);
+            checkQuickStatus("ON");
             expect(prefs.getBoolean(keys[i], false), "Setting did not turn on: " + names[i]);
             if (keys[i].equals("secure")) {
                 expect((activity.getWindow().getAttributes().flags & 8192) != 0, "Screen privacy flag missing");
@@ -1375,6 +1485,7 @@ public final class PixelQaInstrumentation extends Instrumentation {
                 new Intent().setData(android.net.Uri.fromFile(theme)));
             expect("#7265AB".equals(prefs.getString("accent", "")), "Theme import");
             report.append("Imported a local community theme JSON.\n");
+            exerciseAppWallpaper();
         } catch (java.io.IOException error) {
             throw new AssertionError(error);
         } finally {
@@ -1384,6 +1495,102 @@ public final class PixelQaInstrumentation extends Instrumentation {
                 if (theme != null) java.nio.file.Files.deleteIfExists(theme.toPath());
             } catch (java.io.IOException error) { throw new AssertionError(error); }
         }
+    }
+
+    private void checkQuickStatus(String label) {
+        TextView status = (TextView) findLabel(dialogContent(), label);
+        expect(status != null && status.getText() instanceof android.text.Spanned, "Missing styled " + label);
+        android.text.Spanned styled = (android.text.Spanned) status.getText();
+        var spans = styled.getSpans(0, styled.length(), android.text.style.ForegroundColorSpan.class);
+        expect(spans.length == 1 && styled.getSpanStart(spans[0]) == 0 && styled.getSpanEnd(spans[0]) == 1,
+            "Quick Settings should color only the O");
+    }
+
+    private void exerciseAppWallpaper() throws java.io.IOException {
+        java.io.File fixture = java.io.File.createTempFile("pixel-wallpaper-qa", ".png", activity.getCacheDir());
+        java.io.File saved = new java.io.File(activity.getFilesDir(), "app-wallpaper.webp");
+        byte[] original = saved.isFile() ? java.nio.file.Files.readAllBytes(saved.toPath()) : null;
+        try {
+            android.graphics.Bitmap image = android.graphics.Bitmap.createBitmap(48, 80, android.graphics.Bitmap.Config.ARGB_8888);
+            image.eraseColor(0xff273c6f);
+            try (var output = new java.io.FileOutputStream(fixture)) {
+                expect(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output), "Wallpaper fixture");
+            }
+            render(2);
+            invoke("onActivityResult", new Class<?>[]{int.class, int.class, Intent.class}, 90, Activity.RESULT_OK,
+                new Intent().setData(android.net.Uri.fromFile(fixture)));
+            expect(saved.isFile(), "Custom wallpaper was not saved");
+            set(activity, "customAppWallpaper", null);
+            for (int tab = 0; tab < 4; tab++) {
+                render(tab);
+                expect(get(activity, "customAppWallpaper") != null, "Could not display saved wallpaper");
+            }
+            render(2);
+            clickLabel("Custom app wallpaper");
+            clickDialogLabel("Use theme wallpaper");
+            expect(!saved.exists() && get(activity, "customAppWallpaper") == null, "Theme wallpaper was not restored");
+            report.append("Imported, reloaded, and removed a custom app wallpaper.\n");
+        } finally {
+            java.nio.file.Files.deleteIfExists(fixture.toPath());
+            if (original == null) java.nio.file.Files.deleteIfExists(saved.toPath());
+            else java.nio.file.Files.write(saved.toPath(), original);
+            set(activity, "customAppWallpaper", null);
+            render(3);
+        }
+    }
+
+    private void exerciseCustomization() {
+        render(3);
+        clickLabel("Customization");
+        if (!prefs.getBoolean("liquidGlassDock", false)) clickDialogLabel("Liquid glass dock");
+        View dialog = dialogContent();
+        android.widget.SeekBar slider = findSeekBar(dialog);
+        expect(slider != null && slider.isEnabled() && slider.getMax() == 100, "Transparency slider unavailable");
+        int setProgress = android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.getId();
+        Object dock = get(activity, "liveDockSurface");
+        for (int amount : new int[]{0, 50, 100}) {
+            slider.performAccessibilityAction(setProgress, progress(amount));
+            expect(prefs.getInt("dockTransparency", -1) == amount, "Transparency was not saved");
+            expect(dock == get(activity, "liveDockSurface"), "Changing transparency rebuilt the dock");
+            int[] colors = ((android.graphics.drawable.GradientDrawable) dock).getColors();
+            expect(android.graphics.Color.alpha(colors[0]) == Math.round(255 * (1 - amount / 100f)),
+                "Dock did not update live");
+        }
+        expect(findDescription(dialog, "Reset dock transparency").performClick(), "Reset button unavailable");
+        expect(slider.getProgress() == 36 && prefs.getInt("dockTransparency", -1) == 36, "Reset must restore 36%");
+        boolean motion = prefs.getBoolean("dockAnimations", true);
+        boolean wallpaperMotion = prefs.getBoolean("animation", true);
+        clickDialogLabel("Dock animations");
+        expect(prefs.getBoolean("dockAnimations", true) != motion, "Dock animation toggle did not change");
+        expect(prefs.getBoolean("animation", true) == wallpaperMotion, "Dock toggle changed wallpaper motion");
+        clickDialogLabel("Dock animations");
+        if (motion) clickDialogLabel("Dock animations");
+        View settings = findDescription((View) get(activity, "root"), "Settings");
+        View dockView = (View) settings.getParent().getParent();
+        expect(dockView.getLayoutParams().height == (Integer) invoke("dp", new Class<?>[]{float.class}, 66f),
+            "Dock did not return to normal height when its animations were disabled");
+        if (motion) clickDialogLabel("Dock animations");
+        clickDialogLabel("Liquid glass dock");
+        expect(!slider.isEnabled() && get(activity, "liveDockSurface") == null, "Glass dock did not turn off");
+        ((android.app.Dialog) get(activity, "glassDialog")).dismiss();
+        report.append("Dock transparency updated in place at 0%, 50%, and 100%, and reset to 36%. Turning off dock motion restored normal height.\n");
+    }
+
+    private static Bundle progress(int amount) {
+        Bundle args = new Bundle();
+        args.putFloat(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, amount);
+        return args;
+    }
+
+    private static android.widget.SeekBar findSeekBar(View view) {
+        if (view instanceof android.widget.SeekBar slider) return slider;
+        if (view instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                android.widget.SeekBar slider = findSeekBar(group.getChildAt(i));
+                if (slider != null) return slider;
+            }
+        }
+        return null;
     }
 
     private void exerciseTyping() {
@@ -1683,10 +1890,17 @@ public final class PixelQaInstrumentation extends Instrumentation {
     }
 
     private void restorePreferences() {
-        var editor = prefs.edit();
-        for (String key : new String[]{"lock", "lockBiometric", "autoSeason", "seasonRegion", "autoFestival", SpamDetection.ENABLED, "otpCleanup", "animation", "liquidGlassDock",
+        restorePreferenceKeys(new String[]{"lock", "lockBiometric", "autoSeason", "seasonRegion", "autoFestival", SpamDetection.ENABLED, "otpCleanup", "animation", "liquidGlassDock",
             "scene", "iconOverride", "fullBackground", "haptics", "secure", "mode", "font", "accent", "palette",
-            "dynamic", "festivalOverrideDay", "deviceSmsState", "smsSetupSeen", "conversations"}) {
+            "dynamic", "festivalOverrideDay", "deviceSmsState", "smsSetupSeen", "conversations", "dockTransparency", "dockAnimations"});
+        if (activity != null && android.os.Build.VERSION.SDK_INT >= 31) {
+            runOnMainSync(() -> invoke("syncStartupNightMode", new Class<?>[]{int.class}, prefs.getInt("mode", 2)));
+        }
+    }
+
+    private void restorePreferenceKeys(String[] keys) {
+        var editor = prefs.edit();
+        for (String key : keys) {
             Object value = baseline.get(key);
             if (value instanceof Boolean flag) editor.putBoolean(key, flag);
             else if (value instanceof Integer number) editor.putInt(key, number);
@@ -1694,9 +1908,6 @@ public final class PixelQaInstrumentation extends Instrumentation {
             else editor.remove(key);
         }
         editor.commit();
-        if (activity != null && android.os.Build.VERSION.SDK_INT >= 31) {
-            runOnMainSync(() -> invoke("syncStartupNightMode", new Class<?>[]{int.class}, prefs.getInt("mode", 2)));
-        }
     }
 
     private Object invoke(String name) { return invoke(name, new Class<?>[0]); }

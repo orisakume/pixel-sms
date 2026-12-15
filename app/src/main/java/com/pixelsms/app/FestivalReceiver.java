@@ -19,7 +19,7 @@ public final class FestivalReceiver extends BroadcastReceiver {
         ".KanumaCattle", ".SankranthiKites", ".ChristmasSnowman", ".SakuraCollection", ".Holi", ".Halloween",
         ".Festival_holi", ".Festival_ugadi", ".Festival_ganesh", ".Festival_onam", ".Festival_shailaputri", ".Festival_brahmacharini", ".Festival_chandraghanta", ".Festival_kushmanda", ".Festival_skandamata", ".Festival_katyayani", ".Festival_kalaratri", ".Festival_mahagauri", ".Festival_siddhidatri",
         ".Season_spring", ".Season_summer", ".Season_monsoon", ".Season_autumn", ".Season_dew", ".Season_winter",
-        ".JapaneseShrine", ".TimelineBridge" };
+        ".JapaneseShrine", ".TimelineBridge", ".Manga" };
 
     @Override public void onReceive(Context context, Intent intent) {
         SharedPreferences prefs = context.getSharedPreferences("pixel", Context.MODE_PRIVATE);
@@ -59,6 +59,7 @@ public final class FestivalReceiver extends BroadcastReceiver {
             case FestivalCalendar.HALLOWEEN -> 16;
             case WorldThemes.JAPANESE_SHRINE -> ShrineScene.LAUNCHER_ICON;
             case WorldThemes.OLD_LONDON -> ShrineScene.LAUNCHER_ICON + 1;
+            case WorldThemes.MANGA -> ShrineScene.LAUNCHER_ICON + 2;
             default -> prefs.getInt("baseIcon", prefs.getBoolean("midnight", false) ? 1 : 0);
         };
     }

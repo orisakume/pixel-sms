@@ -11,12 +11,16 @@ final class Glyph extends View {
     private final String kind;
 
     Glyph(Context context, String kind, int color) {
+        this(context, kind, color, false);
+    }
+
+    Glyph(Context context, String kind, int color, boolean manga) {
         super(context);
         this.kind = kind;
         paint.setColor(color);
-        paint.setStrokeWidth(1.8f);
-        paint.setStrokeCap(Paint.Cap.ROUND);
-        paint.setStrokeJoin(Paint.Join.ROUND);
+        paint.setStrokeWidth(manga ? 2.1f : 1.8f);
+        paint.setStrokeCap(manga ? Paint.Cap.SQUARE : Paint.Cap.ROUND);
+        paint.setStrokeJoin(manga ? Paint.Join.MITER : Paint.Join.ROUND);
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -26,6 +30,29 @@ final class Glyph extends View {
         canvas.scale(size / 24, size / 24);
         paint.setStyle(Paint.Style.STROKE);
         switch (kind) {
+            case "manga_chat" -> {
+                Path balloon = new Path();
+                balloon.moveTo(5, 4);
+                balloon.lineTo(20, 4);
+                balloon.lineTo(22, 7);
+                balloon.lineTo(21, 16);
+                balloon.lineTo(11, 17);
+                balloon.lineTo(5, 21);
+                balloon.lineTo(6, 17);
+                balloon.lineTo(3, 15);
+                balloon.lineTo(3, 7);
+                balloon.close();
+                canvas.drawPath(balloon, paint);
+                paint.setStyle(Paint.Style.FILL);
+                for (int x = 8; x <= 16; x += 4) canvas.drawCircle(x, 10, 1, paint);
+            }
+            case "manga_grid" -> {
+                canvas.drawRect(3, 3, 21, 21, paint);
+                canvas.drawLine(3, 11, 21, 8, paint);
+                canvas.drawLine(10, 10, 14, 21, paint);
+                canvas.drawLine(6, 15, 8, 13, paint);
+                canvas.drawLine(7, 18, 9, 16, paint);
+            }
             case "london_post" -> {
                 canvas.drawRoundRect(6, 6, 18, 21, 2, 2, paint);
                 canvas.drawLine(5, 6, 19, 6, paint);

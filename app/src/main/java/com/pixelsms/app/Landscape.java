@@ -7,6 +7,8 @@ import android.graphics.Canvas;
 import android.graphics.RectF;
 import android.util.LruCache;
 import android.graphics.Color;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -92,6 +94,7 @@ final class Landscape extends View {
             case NewFestival.GANESH -> R.drawable.wallpaper_ganesh;
             case WorldThemes.JAPANESE_SHRINE -> R.drawable.wallpaper_japanese_shrine;
             case WorldThemes.OLD_LONDON -> daylight ? R.drawable.wallpaper_old_london_light : R.drawable.wallpaper_old_london;
+            case WorldThemes.MANGA -> R.drawable.wallpaper_manga;
             default -> 0;
         };
         this.preserveAspect = preserveAspect && style != WorldThemes.JAPANESE_SHRINE;
@@ -99,6 +102,11 @@ final class Landscape extends View {
         this.style = style == LunarNewYear.SCENE || WorldThemes.includes(style) ||
             style >= 0 && style <= SeasonalThemes.WINTER ? style : 1;
         this.daylight = daylight;
+        if (daylight && photoResource != 0 && style != WorldThemes.OLD_LONDON && style != WorldThemes.MANGA) {
+            ColorMatrix color = new ColorMatrix();
+            color.setSaturation(1.16f);
+            bitmapPaint.setColorFilter(new ColorMatrixColorFilter(color));
+        }
         this.motion = motion && android.animation.ValueAnimator.areAnimatorsEnabled();
         nightSky = this.motion && this.style <= 1 ? new NightSkyMotion(this.style, daylight, started) : null;
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -335,6 +343,18 @@ final class Landscape extends View {
             paint.setColor(i % 3 == 0 ? 0x65ff9cca : 0x65452d70);
             paint.setStrokeWidth(.5f + random.nextFloat() * 1.3f);
             canvas.drawLine(x, y, x + random.nextFloat() * 66, y, paint);
+        }
+        if (daylight) {
+            // Reflected light follows the existing moon and spreads toward the near shore.
+            for (int i = 0; i < 14; i++) {
+                float depth = i / 13f;
+                float y = 383 + depth * 127;
+                float x = 268 + (float) Math.sin(i * 2.6f) * (3 + depth * 13);
+                float halfWidth = 2 + depth * 17;
+                paint.setColor(Color.argb(Math.round(100 - depth * 58), 255, 218, 177));
+                paint.setStrokeWidth(.7f + depth * .65f);
+                canvas.drawLine(x - halfWidth, y, x + halfWidth, y, paint);
+            }
         }
         for (int i = 0; i < 19; i++) {
             int x = random.nextInt(360);
