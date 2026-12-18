@@ -169,7 +169,7 @@ public final class MainActivity extends Activity {
 
     private record Recipient(String name, String number) {}
     private String draftText = "";
-    private record RotationState(JSONArray conversations, int openChat, boolean unlocked,
+    private record RotationState(JSONArray conversations, int openChat, boolean unlocked, boolean storageAvailable,
                                  InboxState inboxState, boolean hasCarrierSnapshot) {}
     private Dialog glassDialog;
     private int background, panel, ink, muted, accent, bright;
@@ -210,6 +210,7 @@ public final class MainActivity extends Activity {
         RotationState rotation = getLastNonConfigurationInstance() instanceof RotationState prior ? prior : null;
         if (rotation != null) {
             conversations = rotation.conversations();
+            localConversationStorageAvailable = rotation.storageAvailable();
             inboxState = rotation.inboxState();
             hasCarrierSnapshot = rotation.hasCarrierSnapshot();
         } else {
@@ -254,21 +255,27 @@ public final class MainActivity extends Activity {
     }
 
     @Override public Object onRetainNonConfigurationInstance() {
-        return new RotationState(conversations, selectedChat, !locked, inboxState, hasCarrierSnapshot);
+        return new RotationState(conversations, selectedChat, !locked, localConversationStorageAvailable,
+            inboxState, hasCarrierSnapshot);
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
+        boolean privateChat = isPrivate(conversations.optJSONObject(selectedChat));
+        boolean privateSend = pendingSms != null && PrivateSenders.contains(this, pendingSms.number());
         state.putInt("setupPermissionStep", setupPermissionStep);
         state.putInt("tab", tab);
-        state.putInt("chat", selectedChat >= 0 && !deviceChat(conversations.optJSONObject(selectedChat)) ? selectedChat : -1);
+        state.putInt("chat", selectedChat >= 0 && !privateChat && !deviceChat(conversations.optJSONObject(selectedChat))
+            ? selectedChat : -1);
         state.putInt("filter", filter);
         state.putString("query", query);
         state.putBoolean("searching", searching);
-        state.putString("draft", draftText);
-        state.putString("attachment", attachment);
+        if (!privateChat) {
+            state.putString("draft", draftText);
+            state.putString("attachment", attachment);
+        }
         state.putBoolean("picking", picking);
-        if (pendingSms != null) {
+        if (pendingSms != null && !privateSend) {
             state.putString("sendId", pendingSms.id());
             state.putString("sendNumber", pendingSms.number());
             state.putString("sendBody", pendingSms.body());
@@ -302,6 +309,11 @@ public final class MainActivity extends Activity {
         if (number.isEmpty()) {
             tab = 0;
             compose();
+            return;
+        }
+        if (PrivateSenders.contains(this, number)) {
+            String sender = BlockedSenders.key(number);
+            authenticatePrivate(() -> openPrivateSender(sender));
             return;
         }
         openRecipient(savedSmsName(number), number);
@@ -1029,7 +1041,8 @@ public final class MainActivity extends Activity {
     }
 
     private void updateScreenPrivacy() {
-        boolean hide = prefs.getBoolean("lock", false) || prefs.getBoolean("secure", false) || unlockedPrivateSender != null;
+        boolean hide = prefs.getBoolean("lock", false) || prefs.getBoolean("secure", false) ||
+            privateFolderShowing || unlockedPrivateSender != null;
         if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!hide);
         if (hide) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -1398,11 +1411,13 @@ public final class MainActivity extends Activity {
     }
 
     private static String senderOf(JSONObject chat) {
-        return chat.optString("rawAddress", chat.optString("number"));
+        return chat == null ? "" : chat.optString("rawAddress", chat.optString("number"));
     }
 
     private boolean isBlocked(JSONObject chat) {
-        return BlockedSenders.contains(this, senderOf(chat));
+        String sender = senderOf(chat);
+        return BlockedSenders.contains(this, sender) || BlockedSenders.matchesPrefix(this, sender) ||
+            (deviceChat(chat) && BlockedSenders.blocksUnknown(this, sender) && sender.equals(chat.optString("name")));
     }
 
     private boolean hiddenFromInbox(JSONObject chat) {
@@ -1420,7 +1435,7 @@ public final class MainActivity extends Activity {
             if (item.optBoolean("outgoing")) return false;
             if (newest == null && !deleted(item)) newest = item;
         }
-        return newest != null && !newest.has("mmsId") && SpamDetection.matches(newest.optString("body"));
+        return newest != null && !newest.has("mmsId") && SpamDetection.matches(sender, newest.optString("body"));
     }
 
     private enum OrganizedInbox { ARCHIVED, SPAM, BLOCKED, SPAM_AND_BLOCKED }
@@ -2327,6 +2342,11 @@ public final class MainActivity extends Activity {
 
     private void showPrivateConversations() {
         LinearLayout content = sheet("Private conversations");
+        if (!PrivateSenders.available(this)) {
+            section(content, "Private conversation settings are unavailable. Pixel SMS has kept the encrypted data.");
+            showSheet(content);
+            return;
+        }
         boolean found = false;
         for (int index : orderedThreads()) {
             JSONObject chat = conversations.optJSONObject(index);
@@ -2340,8 +2360,12 @@ public final class MainActivity extends Activity {
         }
         if (!found) section(content, "No private conversations");
         privateFolderShowing = true;
+        updateScreenPrivacy();
         showSheet(content);
-        glassDialog.setOnDismissListener(dialog -> privateFolderShowing = false);
+        glassDialog.setOnDismissListener(dialog -> {
+            privateFolderShowing = false;
+            updateScreenPrivacy();
+        });
     }
 
     private void openPrivateSender(String sender) {
@@ -2771,7 +2795,7 @@ public final class MainActivity extends Activity {
             }
         }
         if (!outgoing && SpamDetection.enabled(this)) {
-            String reason = SpamDetection.reason(message.optString("body"));
+            String reason = SpamDetection.reason(senderOf(conversations.optJSONObject(selectedChat)), message.optString("body"));
             if (!reason.isEmpty()) {
                 TextView warning = label("Pixel Shield · " + reason, 12, bubbleInk, true);
                 warning.setMaxWidth(body.getMaxWidth());
@@ -2806,12 +2830,15 @@ public final class MainActivity extends Activity {
             String otp = otp(message);
             String copy = otp.isEmpty() ? "Copy text" : "Copy OTP";
             String star = message.optBoolean("starred") ? "Unstar message" : "Star message";
-            String[] actions = otp.isEmpty() ? new String[]{copy, star, "Delete message", "Translate with Google"}
-                : new String[]{copy, "Copy text", star, "Delete message", "Translate with Google"};
+            var choices = new java.util.ArrayList<>(java.util.List.of(copy, star, "Delete message", "Translate with Google"));
+            if (!otp.isEmpty()) choices.add(1, "Copy text");
+            if (indiaIdentity && !outgoing) choices.add("Report spam or fraud");
+            String[] actions = choices.toArray(new String[0]);
             menu("Message actions", actions, -1, choice -> {
                 switch (actions[choice]) {
                     case "Copy OTP" -> copyText(otp, true);
                     case "Copy text" -> copyText(message.optString("body"), !otp.isEmpty());
+                    case "Report spam or fraud" -> reportMessage(senderOf(conversations.optJSONObject(selectedChat)), message);
                     case "Translate with Google" -> {
                         glassDialog.dismiss();
                         translateMessage(message.optString("body"));
@@ -3152,7 +3179,7 @@ public final class MainActivity extends Activity {
         if (!sender.isBlank()) {
             actionTile(content, "Conversation notifications", "Mute or change previews",
                 () -> replaceIdentitySheet(() -> conversationNotifications(sender)));
-            boolean blocked = isBlocked(chat);
+            boolean blocked = BlockedSenders.contains(this, sender);
             actionTile(content, blocked ? "Unblock sender" : "Block sender", null, () -> {
                 glassDialog.dismiss();
                 new android.app.AlertDialog.Builder(this).setTitle(blocked ? "Unblock sender?" : "Block sender?")
@@ -3987,8 +4014,10 @@ public final class MainActivity extends Activity {
 
     private void scheduledMessages() {
         LinearLayout content = sheet("Scheduled SMS");
-        var entries = ScheduledSms.entries(this);
-        if (entries.stream().noneMatch(entry -> !PrivateSenders.contains(this, entry.number()))) section(content, "No scheduled texts");
+        var queue = ScheduledSms.snapshot(this);
+        var entries = queue.entries();
+        if (queue.unavailable()) section(content, "Some scheduled texts are unreadable. Pixel SMS has kept the encrypted records.");
+        else if (entries.stream().noneMatch(entry -> !PrivateSenders.contains(this, entry.number()))) section(content, "No scheduled texts");
         for (ScheduledSms.Entry entry : entries) {
             if (PrivateSenders.contains(this, entry.number())) continue;
             String time = java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(entry.when()));
@@ -4701,6 +4730,9 @@ public final class MainActivity extends Activity {
     private void settings() {
         heading("Settings", null);
         LinearLayout content = scrollBody();
+        if (!localConversationStorageAvailable || !carrierStateStorageAvailable || !PrivateSenders.available(this)) {
+            section(content, "Some encrypted app data is unavailable. This can happen after a downgrade or when Android loses the encryption key. Pixel SMS has kept that data. Carrier messages are stored by Android.");
+        }
         content.setTag(SETTINGS_GRID);
         String[] modes = {"System", "Light", "Dark", "AMOLED"};
         actionTile(content, "Appearance", modes[prefs.getInt("mode", 2)], () -> appearance(modes));
@@ -4968,9 +5000,66 @@ public final class MainActivity extends Activity {
         actionTile(content, "Spam", "Review suspected spam",
             () -> openOrganizedInbox(OrganizedInbox.SPAM));
         actionTile(content, "Muted keywords", "Silence alerts that contain your words or phrases", this::editMutedKeywords);
+        actionTile(content, "Sender blocking rules", "Block prefixes or unsaved numbers", this::senderBlockingRules);
+        if (indiaIdentity) actionTile(content, "Report spam or fraud", null, () -> reportMessage("", null));
         actionTile(content, "Blocked", "Manage blocked senders",
             () -> openOrganizedInbox(OrganizedInbox.BLOCKED));
         showSheet(content);
+    }
+
+    private void senderBlockingRules() {
+        replaceIdentitySheet(() -> {
+            LinearLayout content = sheet("Sender blocking rules");
+            section(content, "Matching messages go to Spam & blocked. Unknown-number blocking uses Contacts access.");
+            quickSettingTile(content, "Block unknown numbers", BlockedSenders.UNKNOWN, false);
+            EditText prefixes = new EditText(this);
+            prefixes.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+            prefixes.setHint("One sender prefix per line");
+            prefixes.setMinLines(3);
+            prefixes.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(1_000)});
+            prefixes.setText(prefs.getString(BlockedSenders.PREFIXES, ""));
+            content.addView(prefixes);
+            actionTile(content, "Save sender prefixes", null, () -> {
+                String value = prefixes.getText().toString().trim();
+                for (String rule : value.split("\\R")) {
+                    if (!rule.isBlank() && !rule.trim().matches("[+A-Za-z0-9][A-Za-z0-9 .+\\-]{1,19}")) {
+                        prefixes.setError("Enter sender prefixes of 2 to 20 letters or digits");
+                        return;
+                    }
+                }
+                prefs.edit().putString(BlockedSenders.PREFIXES, value).apply();
+                refreshThreadList(false);
+                replaceIdentitySheet(this::pixelShieldSettings);
+            });
+            showSheet(content);
+        });
+    }
+
+    private void reportMessage(String sender, JSONObject message) {
+        replaceIdentitySheet(() -> {
+            LinearLayout content = sheet("Report spam or fraud");
+            actionTile(content, "Sanchar Saathi · Chakshu", "Report a suspicious communication",
+                () -> openTraiResource("https://sancharsaathi.gov.in/"));
+            actionTile(content, "National Cyber Crime Reporting Portal", "Report cybercrime or financial fraud",
+                () -> openTraiResource("https://cybercrime.gov.in/"));
+            actionTile(content, "Open 1930 in Phone", "Financial cyber fraud helpline", () -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:1930")));
+                } catch (android.content.ActivityNotFoundException unavailable) {
+                    toast("No phone app available");
+                }
+            });
+            if (message != null && !sender.isBlank() && message.optLong("receivedAt") > 0 && !message.has("mmsId")) {
+                actionTile(content, "Draft spam report to 1909", "Review the SMS before sending", () -> {
+                    String date = new java.text.SimpleDateFormat("dd/MM/yy", java.util.Locale.ROOT)
+                        .format(new java.util.Date(message.optLong("receivedAt")));
+                    String body = message.optString("body") + ", " + sender + ", " + date;
+                    glassDialog.dismiss();
+                    handleLaunch(new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:1909")).putExtra("sms_body", body));
+                });
+            }
+            showSheet(content);
+        });
     }
 
     private void editMutedKeywords() {
@@ -5275,7 +5364,7 @@ public final class MainActivity extends Activity {
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
             }
             if ("otpCleanup".equals(key) && on) cleanUp(false);
-            if (SpamDetection.ENABLED.equals(key)) refreshThreadList(false);
+            if (SpamDetection.ENABLED.equals(key) || BlockedSenders.UNKNOWN.equals(key)) refreshThreadList(false);
             if ("fullBackground".equals(key) && updateWallpaperMode != null) updateWallpaperMode.run();
         });
     }
@@ -5465,6 +5554,7 @@ public final class MainActivity extends Activity {
             }));
         if (enabled) actionTile(content, "Turn off app lock", null, () -> {
             prefs.edit().putBoolean("lock", false).apply();
+            UnlockAttempts.reset(prefs);
             glassDialog.dismiss();
             render();
         });
@@ -5491,6 +5581,11 @@ public final class MainActivity extends Activity {
 
     private void unlockApp() {
         if (authenticating) return;
+        long remaining = UnlockAttempts.remaining(prefs, System.currentTimeMillis());
+        if (remaining > 0) {
+            showUnlockCooldown(remaining);
+            return;
+        }
         if (unlockRetry != null) unlockRetry.setVisibility(View.INVISIBLE);
         if (prefs.getBoolean("lockBiometric", false)) {
             int methods = android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG |
@@ -5498,9 +5593,10 @@ public final class MainActivity extends Activity {
             if (getSystemService(android.hardware.biometrics.BiometricManager.class).canAuthenticate(methods)
                     == android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS) {
                 authenticating = true;
+                var promptCancellation = new android.os.CancellationSignal();
                 new android.hardware.biometrics.BiometricPrompt.Builder(this)
                     .setTitle("Unlock Pixel SMS").setAllowedAuthenticators(methods).build()
-                    .authenticate(new android.os.CancellationSignal(), getMainExecutor(),
+                    .authenticate(promptCancellation, getMainExecutor(),
                         new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
                             @Override public void onAuthenticationSucceeded(
                                     android.hardware.biometrics.BiometricPrompt.AuthenticationResult result) {
@@ -5508,6 +5604,13 @@ public final class MainActivity extends Activity {
                             }
                             @Override public void onAuthenticationError(int code, CharSequence message) {
                                 showUnlockRetry();
+                            }
+                            @Override public void onAuthenticationFailed() {
+                                long delay = UnlockAttempts.failure(prefs, System.currentTimeMillis());
+                                if (delay > 0) {
+                                    promptCancellation.cancel();
+                                    showUnlockCooldown(delay);
+                                }
                             }
                         });
                 return;
@@ -5522,9 +5625,15 @@ public final class MainActivity extends Activity {
 
     private void finishAppUnlock() {
         authenticating = false;
+        UnlockAttempts.reset(prefs);
         locked = false;
         if (!openNotifiedConversation()) render();
         openExternalComposer();
+    }
+
+    private void showUnlockCooldown(long delay) {
+        showUnlockRetry();
+        toast("Try unlocking again in " + ((delay + 999) / 1000) + " seconds");
     }
 
     private void customColor() {

@@ -1,6 +1,7 @@
 package com.pixelsms.app;
 
 import android.content.ContentResolver;
+import android.content.ContentProviderOperation;
 import android.content.ContentValues;
 import android.net.Uri;
 import android.provider.Telephony.Sms;
@@ -112,6 +113,7 @@ final class SmsBackup {
             }
         }
         int restored = 0;
+        var pending = new ArrayList<ContentProviderOperation>();
         for (Entry entry : entries) {
             Message message = entry.message();
             int copies = existing.getOrDefault(message, 0);
@@ -126,10 +128,28 @@ final class SmsBackup {
             values.put("type", message.type());
             values.put("read", entry.read() ? 1 : 0);
             values.put("seen", 1);
-            if (resolver.insert(Sms.CONTENT_URI, values) == null) throw new IOException("SMS insert failed");
-            restored++;
+            pending.add(ContentProviderOperation.newInsert(Sms.CONTENT_URI).withValues(values).build());
+            if (pending.size() == 100) {
+                restored += insertBatch(resolver, pending);
+                pending.clear();
+            }
         }
-        return restored;
+        return restored + insertBatch(resolver, pending);
+    }
+
+    private static int insertBatch(ContentResolver resolver, ArrayList<ContentProviderOperation> operations)
+            throws IOException {
+        if (operations.isEmpty()) return 0;
+        try {
+            var results = resolver.applyBatch(Sms.CONTENT_URI.getAuthority(), operations);
+            if (results.length != operations.size()) throw new IOException("Incomplete SMS restore batch");
+            for (var result : results) {
+                if (result.uri == null) throw new IOException("SMS insert failed");
+            }
+            return results.length;
+        } catch (android.os.RemoteException | android.content.OperationApplicationException failed) {
+            throw new IOException("SMS restore batch failed", failed);
+        }
     }
     private static Cipher cipher(int mode, char[] passphrase, byte[] header) throws IOException {
         try {

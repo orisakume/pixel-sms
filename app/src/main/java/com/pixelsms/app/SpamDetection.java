@@ -24,6 +24,9 @@ final class SpamDetection {
         "(?i)\\b(?:won (?:an? |the )?(?:lottery|prize)|claim (?:your |the )?(?:lottery|winnings))\\b");
     private static final Pattern UPI = Pattern.compile(
         "(?is)\\b(?:upi|collect request)\\b.{0,100}\\b(?:enter (?:your )?(?:upi )?pin|approve|accept)\\b");
+    private static final String BANK = "(?:sbi|state bank of india|hdfc(?: bank)?|icici(?: bank)?|axis bank|punjab national bank)";
+    private static final Pattern BANK_CLAIM = Pattern.compile(
+        "(?i)(?:^\\s*" + BANK + "\\s*[:–-]|\\b(?:this is|message from|on behalf of)\\s+" + BANK + "\\b)");
     private static final Pattern RISK = Pattern.compile(
         "(?i)\\b(?:account (?:will be |has been )?(?:blocked|suspended|locked)|verify (?:your )?(?:bank|account|kyc)|"
             + "share (?:your )?(?:password|card details|pin)|claim (?:your |the )?(?:prize|reward|winnings)|"
@@ -46,13 +49,25 @@ final class SpamDetection {
     }
 
     static boolean matches(String body) {
+        return matches("", body);
+    }
+
+    static boolean matches(String sender, String body) {
         if (!OtpCodes.find(body).isEmpty()) return false;
-        String reason = reason(body);
+        String reason = reason(sender, body);
         return !reason.isEmpty() &&
             (!APK.matcher(body).find() || PRESSURE.matcher(body).find());
     }
 
     static String reason(String body) {
+        return reason("", body);
+    }
+
+    static String reason(String sender, String body) {
+        String number = BlockedSenders.key(sender);
+        if (number.matches("(?:91)?[0-9]{10}") && BANK_CLAIM.matcher(body).find()) {
+            return "Bank claim from a phone number instead of a sender header";
+        }
         if (!WEB_LINK.matcher(body).find()) return "";
         if (APK.matcher(body).find()) return "Link to an Android installer";
         if (!OtpCodes.find(body).isEmpty()) return "";

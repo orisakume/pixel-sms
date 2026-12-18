@@ -10,7 +10,7 @@ import android.provider.Telephony;
 public final class NotificationReadReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
         String address = intent.getStringExtra(SmsNotifications.ADDRESS);
-        if (address == null || address.isEmpty()) return;
+        if (address == null || address.isEmpty() || PrivateSenders.contains(context, address)) return;
         long arrival = intent.getLongExtra(SmsNotifications.ARRIVAL, 0);
         SmsNotifications.cancel(context, address);
         PendingResult pending = goAsync();

@@ -20,6 +20,15 @@ final class PrivateSenders {
         }
     }
 
+    static synchronized boolean available(Context context) {
+        try {
+            read(preferences(context));
+            return true;
+        } catch (IllegalStateException | JSONException unavailable) {
+            return false;
+        }
+    }
+
     static synchronized boolean set(Context context, String sender, boolean enabled) {
         SharedPreferences prefs = preferences(context);
         try {

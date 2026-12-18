@@ -11,6 +11,7 @@ import org.json.JSONObject;
 
 public final class ScheduledSms extends BroadcastReceiver {
     record Entry(String id, String number, String body, int sim, long when, boolean failed) {}
+    record QueueSnapshot(java.util.List<Entry> entries, boolean unavailable) {}
 
     private static SharedPreferences queue(Context context) {
         return context.getSharedPreferences("scheduled_sms", Context.MODE_PRIVATE);
@@ -66,11 +67,16 @@ public final class ScheduledSms extends BroadcastReceiver {
         context.getSystemService(AlarmManager.class).cancel(alarm(context, id));
     }
 
-    static synchronized java.util.List<Entry> entries(Context context) {
+    static java.util.List<Entry> entries(Context context) {
+        return snapshot(context).entries();
+    }
+
+    static synchronized QueueSnapshot snapshot(Context context) {
         var rows = new java.util.ArrayList<Entry>();
         SharedPreferences queue = queue(context);
         SharedPreferences.Editor migration = queue.edit();
         boolean migrate = false;
+        boolean unavailable = false;
         for (var item : queue.getAll().entrySet()) {
             if (!(item.getValue() instanceof String raw)) continue;
             try {
@@ -82,12 +88,12 @@ public final class ScheduledSms extends BroadcastReceiver {
                     migrate = true;
                 }
             } catch (org.json.JSONException | IllegalStateException invalid) {
-                android.util.Log.w("PixelSms", "Invalid scheduled SMS entry");
+                unavailable = true;
             }
         }
         if (migrate) migration.apply();
         rows.sort(java.util.Comparator.comparingLong(Entry::when));
-        return rows;
+        return new QueueSnapshot(rows, unavailable);
     }
 
     static void rearm(Context context) {

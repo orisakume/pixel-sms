@@ -46,6 +46,7 @@ public final class PixelQaInstrumentation extends Instrumentation {
     private boolean lightThemesOnly;
     private boolean applyManga;
     private boolean smsOrganization;
+    private boolean largeEncryptedBackup;
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
@@ -61,6 +62,7 @@ public final class PixelQaInstrumentation extends Instrumentation {
         lightThemesOnly = arguments != null && "true".equals(arguments.getString("lightThemesOnly"));
         applyManga = arguments != null && "true".equals(arguments.getString("applyManga"));
         smsOrganization = arguments != null && "true".equals(arguments.getString("smsOrganization"));
+        largeEncryptedBackup = arguments != null && "true".equals(arguments.getString("largeEncryptedBackup"));
         start();
     }
 
@@ -100,7 +102,8 @@ public final class PixelQaInstrumentation extends Instrumentation {
             activity = (MainActivity) startActivitySync(new Intent(context, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             waitForIdleSync();
-            if (smsOrganization) exerciseSmsOrganization();
+            if (largeEncryptedBackup) exerciseLargeEncryptedBackup();
+            else if (smsOrganization) exerciseSmsOrganization();
             else if (motionOnly) exerciseMotionTiming();
             else if (lightThemesOnly) runChecked(this::exerciseLightWallpapers);
             else if (customizationOnly) runChecked(() -> {
@@ -1064,6 +1067,9 @@ public final class PixelQaInstrumentation extends Instrumentation {
     }
 
     private void exerciseSpamDetection() {
+        expect(SpamDetection.matches("+919876543210", "SBI: Review your account"), "Bank sender mismatch was missed");
+        expect(!SpamDetection.matches("AD-SBIINB-S", "SBI: Review your account"), "Sender header was mistaken for a number");
+        expect(!SpamDetection.matches("+919876543210", "I will meet you at SBI"), "Ordinary bank mention was flagged");
         expect(SpamDetection.matches("Urgent: update your KYC at https://example.com"), "KYC scam was missed");
         expect(SpamDetection.matches("Your electricity service will be disconnected https://example.com"),
             "Disconnection scam was missed");
@@ -1817,6 +1823,8 @@ public final class PixelQaInstrumentation extends Instrumentation {
         String preview = SmsNotifications.optionKey(sender, "preview");
         String snooze = SmsNotifications.optionKey(sender, "snoozedUntil");
         String previousKeywords = prefs.getString("mutedKeywords", null);
+        String previousAttempts = prefs.getString("appUnlockAttempts", null);
+        String previousPrefixes = prefs.getString(BlockedSenders.PREFIXES, null);
         var provider = android.provider.Telephony.Sms.CONTENT_URI;
         var resolver = context.getContentResolver();
         java.io.File input = java.io.File.createTempFile("restore-sms", ".json", context.getCacheDir());
@@ -1824,6 +1832,18 @@ public final class PixelQaInstrumentation extends Instrumentation {
         String body = "Your verification code is 449163";
         long date = System.currentTimeMillis();
         try {
+            UnlockAttempts.reset(prefs);
+            for (int i = 0; i < 4; i++) expect(UnlockAttempts.failure(prefs, date) == 0, "Cooldown started too early");
+            expect(UnlockAttempts.failure(prefs, date) == 30_000 &&
+                UnlockAttempts.remaining(prefs, date + 1_000) == 29_000 &&
+                LocalEncryption.isEncrypted(prefs.getString("appUnlockAttempts", "")), "Cooldown was not persisted");
+            expect(UnlockAttempts.failure(prefs, date + 30_000) == 60_000, "Cooldown did not escalate");
+            UnlockAttempts.reset(prefs);
+            expect(UnlockAttempts.remaining(prefs, date) == 0, "Cooldown failed to reset");
+            prefs.edit().putString(BlockedSenders.PREFIXES, "1555010").apply();
+            expect(BlockedSenders.matchesPrefix(context, sender) &&
+                !BlockedSenders.matchesPrefix(context, "+15550209373"), "Sender prefix matching is incorrect");
+            prefs.edit().putString(BlockedSenders.PREFIXES, previousPrefixes).apply();
             var row = new JSONObject().put("address", sender).put("body", body).put("date", date)
                 .put("type", 1).put("read", false);
             var fixture = new JSONObject().put("format", "pixel-sms-backup").put("version", 1)
@@ -1899,9 +1919,50 @@ public final class PixelQaInstrumentation extends Instrumentation {
             resolver.delete(provider, "address=? AND date=? AND body=?", new String[]{sender, Long.toString(date), body});
             options.edit().remove(mute).remove(preview).remove(snooze).apply();
             prefs.edit().putString("mutedKeywords", previousKeywords).apply();
+            prefs.edit().putString("appUnlockAttempts", previousAttempts)
+                .putString(BlockedSenders.PREFIXES, previousPrefixes).apply();
             SmsNotifications.cancel(context, sender);
             java.nio.file.Files.deleteIfExists(input.toPath());
             java.nio.file.Files.deleteIfExists(output.toPath());
+        }
+    }
+
+    private void exerciseLargeEncryptedBackup() throws Exception {
+        expect("1".equals(emulatorFlag()), "Run large backup tests only on an emulator");
+        expect(NativeMms.isDefault(context), "Pixel SMS must hold the emulator SMS role");
+        int count = 4_000;
+        String sender = "+15550109374";
+        long seed = System.currentTimeMillis();
+        var resolver = context.getContentResolver();
+        var provider = Telephony.Sms.CONTENT_URI;
+        String[] selection = {sender, String.valueOf(seed), String.valueOf(seed + count)};
+        var source = java.io.File.createTempFile("pixel-large-fixture", ".json", context.getCacheDir());
+        var encrypted = java.io.File.createTempFile("pixel-large-encrypted", ".pxsms", context.getCacheDir());
+        char[] passphrase = "Synthetic backup test passphrase".toCharArray();
+        try {
+            runOnMainSync(activity::finish);
+            waitForIdleSync();
+            resolver.delete(provider, "address=? AND body LIKE ?", new String[]{sender, "Synthetic QA %"});
+            var messages = new JSONArray();
+            String padding = new String(new char[500]).replace('\0', ' ');
+            for (int i = 0; i < count; i++) {
+                messages.put(new JSONObject().put("address", sender).put("body", "Synthetic QA " + i + padding)
+                    .put("date", seed + i).put("type", 1).put("read", true));
+            }
+            var fixture = new JSONObject().put("format", "pixel-sms-backup").put("version", 1).put("messages", messages);
+            java.nio.file.Files.write(source.toPath(), fixture.toString().getBytes(StandardCharsets.UTF_8));
+            expect(SmsBackup.restoreSms(resolver, android.net.Uri.fromFile(source)) == count, "Could not seed SMS history");
+            var encryptedUri = android.net.Uri.fromFile(encrypted);
+            expect(SmsBackup.exportSms(resolver, encryptedUri, passphrase) >= count, "Large encrypted export lost SMS");
+            resolver.delete(provider, "address=? AND date>=? AND date<?", selection);
+            expect(SmsBackup.restoreSms(resolver, encryptedUri, passphrase) == count, "Large encrypted restore lost SMS");
+            expect(SmsBackup.restoreSms(resolver, encryptedUri, passphrase) == 0, "Large encrypted retry duplicated SMS");
+            report.append("4,000 synthetic SMS exported, restored, and restored again without duplication.\n");
+        } finally {
+            resolver.delete(provider, "address=? AND date>=? AND date<?", selection);
+            java.nio.file.Files.deleteIfExists(source.toPath());
+            java.nio.file.Files.deleteIfExists(encrypted.toPath());
+            java.util.Arrays.fill(passphrase, (char) 0);
         }
     }
 

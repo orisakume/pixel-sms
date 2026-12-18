@@ -18,12 +18,13 @@ public final class NotificationActionActivity extends Activity {
         if (!focused || handled) return;
         handled = true;
         String code = getIntent().getStringExtra(SmsNotifications.OTP);
-        if (code != null && code.matches("[0-9]{4,8}") &&
+        String sender = getIntent().getStringExtra(SmsNotifications.ADDRESS);
+        if (sender != null && !PrivateSenders.contains(this, sender) &&
+            code != null && code.matches("[0-9]{4,8}") &&
             !getSystemService(KeyguardManager.class).isDeviceLocked() &&
             !getSharedPreferences("pixel", MODE_PRIVATE).getBoolean("lock", false)) {
             SmsNotifications.copy(this, code, true);
-            String sender = getIntent().getStringExtra(SmsNotifications.ADDRESS);
-            if (sender != null) SmsNotifications.cancel(this, sender);
+            SmsNotifications.cancel(this, sender);
             Toast.makeText(this, "OTP copied", Toast.LENGTH_SHORT).show();
         }
         finish();
