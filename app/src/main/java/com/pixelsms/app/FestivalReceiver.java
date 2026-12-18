@@ -64,7 +64,7 @@ public final class FestivalReceiver extends BroadcastReceiver {
         };
     }
 
-    static void refresh(Context context, SharedPreferences prefs) {
+    static synchronized void refresh(Context context, SharedPreferences prefs) {
         LocalDate today = LocalDate.now();
         updateIcon(context, icon(prefs, scene(prefs, today)));
         AlarmManager manager = context.getSystemService(AlarmManager.class);

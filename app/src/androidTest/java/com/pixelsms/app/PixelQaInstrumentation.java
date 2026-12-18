@@ -102,6 +102,13 @@ public final class PixelQaInstrumentation extends Instrumentation {
             activity = (MainActivity) startActivitySync(new Intent(context, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             waitForIdleSync();
+            var storagePending = new java.util.concurrent.atomic.AtomicBoolean(true);
+            long storageDeadline = android.os.SystemClock.uptimeMillis() + 10_000;
+            while (storagePending.get() && android.os.SystemClock.uptimeMillis() < storageDeadline) {
+                runOnMainSync(() -> storagePending.set((boolean) get(activity, "startupStoragePending")));
+                if (storagePending.get()) android.os.SystemClock.sleep(20);
+            }
+            expect(!storagePending.get(), "Startup storage did not finish loading");
             if (largeEncryptedBackup) exerciseLargeEncryptedBackup();
             else if (smsOrganization) exerciseSmsOrganization();
             else if (motionOnly) exerciseMotionTiming();
@@ -131,6 +138,7 @@ public final class PixelQaInstrumentation extends Instrumentation {
                 runChecked(this::exercisePrivateVisibility);
                 runChecked(this::exerciseConversationSearch);
                 runChecked(this::exerciseAppPermissions);
+                runChecked(this::exerciseSharedTabRendering);
                 runChecked(this::exerciseUi);
                 if (testCarrierTrash) exerciseCarrierTrashProvider();
                 if (testMotionTiming) exerciseMotionTiming();
@@ -408,6 +416,41 @@ public final class PixelQaInstrumentation extends Instrumentation {
             expect(removed.text() == null, "Removed pack was still used");
         } finally {
             this.<Boolean>awaitTranslation(callback -> MessageTranslation.setPack("fr", initial.contains("fr"), callback));
+        }
+    }
+
+    private void exerciseSharedTabRendering() {
+        int initialTab = (int) get(activity, "tab");
+        render(0);
+        Object shell = get(activity, "root");
+        Object wallpaper = get(activity, "sharedWallpaperArt");
+        Object inbox = get(activity, "page");
+        try {
+            for (int tab : new int[]{2, 3, 1, 0, 3, 2, 0}) {
+                invoke("navigate", new Class<?>[]{int.class}, tab);
+                expect(get(activity, "root") == shell, "Tab switch replaced the window root");
+                expect(get(activity, "sharedWallpaperArt") == wallpaper, "Tab switch replaced the wallpaper");
+            }
+            expect(get(activity, "page") == inbox, "Returning to Messages rebuilt the cached inbox");
+            boolean wasDark = (boolean) get(activity, "dark");
+            try {
+                for (boolean dark : new boolean[]{false, true}) {
+                    set(activity, "dark", dark);
+                    TextView date = (TextView) invoke("timestampLabel", new Class<?>[]{String.class, int.class}, "Today", 11);
+                    var paper = (android.graphics.drawable.GradientDrawable) date.getBackground();
+                    int background = paper.getColor().getDefaultColor();
+                    double fg = android.graphics.Color.luminance(date.getCurrentTextColor());
+                    double bg = android.graphics.Color.luminance(background);
+                    double contrast = (Math.max(fg, bg) + .05) / (Math.min(fg, bg) + .05);
+                    expect(android.graphics.Color.alpha(background) == 255 && contrast >= 4.5,
+                        "Date label contrast is too low");
+                }
+            } finally {
+                set(activity, "dark", wasDark);
+            }
+            report.append("Tab switches retained the wallpaper, window and cached inbox. Date contrast passed in both palettes.\n");
+        } finally {
+            render(initialTab);
         }
     }
 

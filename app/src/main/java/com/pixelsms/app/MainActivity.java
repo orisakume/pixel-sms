@@ -102,7 +102,15 @@ public final class MainActivity extends Activity {
     private GradientDrawable liveDockSurface;
     private View liveDockBlur;
     private View dockSelectionPill;
-    private float dockGlideStart = Float.NaN;
+    private FrameLayout tabContentHost;
+    private final java.util.ArrayList<View> tabDockViews = new java.util.ArrayList<>();
+    private final LinearLayout[] tabPages = new LinearLayout[4];
+    private final LinearLayout[] tabThreadLists = new LinearLayout[2];
+    private final View[] tabDockContent = new View[2];
+    private FrameLayout sharedWallpaperArt;
+    private WallpaperStyle sharedWallpaperStyle;
+    private record WallpaperStyle(int scene, boolean dark, boolean amoled, boolean wide,
+                                  boolean motion, android.graphics.Bitmap photo) {}
     private android.graphics.Bitmap customAppWallpaper;
     private View idleAnimationPage;
     private final Runnable cacheIdleAnimationPage = () -> {
@@ -140,12 +148,16 @@ public final class MainActivity extends Activity {
     private boolean carrierDirty = true;
     private volatile int smsGeneration;
     private JSONObject deviceState = new JSONObject();
+    private String loadedCarrierState;
+    private boolean carrierStateLoaded;
     private boolean purgingCarrierTrash;
     private long retryCarrierTrashAt;
     private final Runnable checkTrashAfterDelay = this::checkTrashDeadline;
     private final android.content.BroadcastReceiver dateChanges = new android.content.BroadcastReceiver() {
         @Override public void onReceive(android.content.Context context, Intent intent) {
-            refreshFestival();
+            if (android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED.equals(intent.getAction())) {
+                if (sharedWallpaperStyle != null && sharedWallpaperStyle.motion() != motion()) render();
+            } else refreshFestival();
         }
     };
     private static final int CONTACTS_PERMISSION = 9;
@@ -191,6 +203,9 @@ public final class MainActivity extends Activity {
     private Typeface face = Typeface.DEFAULT;
     private boolean localConversationStorageAvailable = true;
     private boolean carrierStateStorageAvailable = true;
+    private boolean startupStoragePending;
+    private Intent startupLaunchIntent;
+    private record StoredCarrierState(JSONObject state, String raw) {}
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -206,22 +221,24 @@ public final class MainActivity extends Activity {
         }
         prefs = getSharedPreferences("pixel", MODE_PRIVATE);
         sendResults = getSharedPreferences(NativeSms.RESULTS, MODE_PRIVATE);
-        smsWorker.execute(() -> ScheduledSms.migrateLegacy(getApplicationContext()));
         RotationState rotation = getLastNonConfigurationInstance() instanceof RotationState prior ? prior : null;
+        startupStoragePending = rotation == null && state == null;
         if (rotation != null) {
             conversations = rotation.conversations();
             localConversationStorageAvailable = rotation.storageAvailable();
             inboxState = rotation.inboxState();
             hasCarrierSnapshot = rotation.hasCarrierSnapshot();
-        } else {
+        } else if (!startupStoragePending) {
             try { conversations = new JSONArray(LocalEncryption.readState(prefs, "conversations", "[]")); }
             catch (org.json.JSONException | IllegalStateException unavailable) {
                 localConversationStorageAvailable = false;
                 conversations = new JSONArray();
             }
+        } else conversations = new JSONArray();
+        if (!startupStoragePending) {
+            loadProtectedCarrierState();
+            if (!prefs.getBoolean("demoRemoved", false)) removeDemoMessages();
         }
-        loadProtectedCarrierState();
-        if (!prefs.getBoolean("demoRemoved", false)) removeDemoMessages();
         if (state != null) {
             tab = state.getInt("tab");
             selectedChat = rotation == null ? state.getInt("chat", -1) : rotation.openChat();
@@ -241,20 +258,23 @@ public final class MainActivity extends Activity {
         attachment = state == null ? "" : state.getString("attachment", "");
         smsForeground = true;
         connectDeviceSms(false);
-        if (state == null) cleanUp(true);
         render();
         if (android.os.Build.VERSION.SDK_INT >= 31 && !prefs.getBoolean("startupNightModeSynced", false)) {
             syncStartupNightMode(prefs.getInt("mode", 2));
         }
         if (state == null) handleLaunch(getIntent());
-        root.post(() -> {
+        boolean deferredStorage = startupStoragePending;
+        if (deferredStorage) loadStartupStorage();
+        root.postDelayed(() -> {
             androidx.emoji2.text.EmojiCompat.get().load();
+            if (state == null && !deferredStorage && !isDestroyed()) cleanUp(true);
             CarrierMaintenance.schedule(this);
-            ScheduledSms.rearm(this);
-        });
+            if (!smsWorker.isShutdown()) smsWorker.execute(() -> ScheduledSms.rearm(getApplicationContext()));
+        }, 350);
     }
 
     @Override public Object onRetainNonConfigurationInstance() {
+        if (startupStoragePending) return null;
         return new RotationState(conversations, selectedChat, !locked, localConversationStorageAvailable,
             inboxState, hasCarrierSnapshot);
     }
@@ -291,6 +311,10 @@ public final class MainActivity extends Activity {
     }
 
     private void handleLaunch(Intent intent) {
+        if (startupStoragePending) {
+            if (Intent.ACTION_SENDTO.equals(intent.getAction()) || intent.getData() != null) startupLaunchIntent = intent;
+            return;
+        }
         if (Intent.ACTION_SENDTO.equals(intent.getAction())) {
             composeIntent = intent;
             openExternalComposer();
@@ -356,17 +380,18 @@ public final class MainActivity extends Activity {
         }
         CarrierMaintenance.opened();
         smsForeground = true;
-        loadProtectedCarrierState();
+        if (!startupStoragePending) loadProtectedCarrierState();
         android.content.IntentFilter filter = new android.content.IntentFilter(Intent.ACTION_DATE_CHANGED);
         filter.addAction(Intent.ACTION_TIME_CHANGED);
         filter.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+        filter.addAction(android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED);
         if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(dateChanges, filter, RECEIVER_NOT_EXPORTED);
         else registerReceiver(dateChanges, filter);
         refreshFestival();
         prefs.registerOnSharedPreferenceChangeListener(notificationReads);
         sendResults.registerOnSharedPreferenceChangeListener(sendResultListener);
         connectDeviceSms(false);
-        if (!smsLoading) {
+        if (!startupStoragePending && !smsLoading) {
             cleanUp(false);
             refreshThreadList(false);
         }
@@ -376,9 +401,9 @@ public final class MainActivity extends Activity {
     }
 
     private void refreshFestival() {
-        FestivalReceiver.refresh(this, prefs);
         int next = FestivalReceiver.scene(prefs, java.time.LocalDate.now());
         if (next != scene && (glassDialog == null || !glassDialog.isShowing())) render();
+        updateLauncherIcon();
     }
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
@@ -481,7 +506,7 @@ public final class MainActivity extends Activity {
     }
 
     private void save() {
-        if (!localConversationStorageAvailable) return;
+        if (startupStoragePending || !localConversationStorageAvailable) return;
         JSONArray local = new JSONArray();
         for (int i = 0; i < conversations.length(); i++) {
             JSONObject chat = conversations.optJSONObject(i);
@@ -505,6 +530,7 @@ public final class MainActivity extends Activity {
     }
 
     private void connectDeviceSms(boolean forceRefresh) {
+        if (startupStoragePending) return;
         if (!canReadCarrierSms()) {
             if (observingSms) getContentResolver().unregisterContentObserver(smsChanges);
             observingSms = false;
@@ -643,28 +669,17 @@ public final class MainActivity extends Activity {
                 put(item, "providerUnread", !outgoing && cursor.getInt(5) == 0);
                 put(item, "receivedAt", time);
                 grouped.get(key).add(item);
+                if (previewSms && rows >= 64) {
+                    postSmsPreview(generation, threads, grouped);
+                    previewSms = false;
+                }
             }
         } catch (SecurityException | IllegalArgumentException unavailable) {
             return null;
         }
         if (generation != smsGeneration) return null;
         if (previewSms && !mmsRead.isDone() && !threads.isEmpty()) {
-            var preview = new java.util.ArrayList<JSONObject>(threads.size());
-            try {
-                for (var entry : threads.entrySet()) {
-                    JSONObject chat = copySmsObject(entry.getValue());
-                    var newestFirst = grouped.get(entry.getKey());
-                    JSONArray messages = new JSONArray();
-                    for (int i = newestFirst.size() - 1; i >= 0; i--) {
-                        messages.put(copySmsObject(newestFirst.get(i)));
-                    }
-                    put(chat, "messages", messages);
-                    preview.add(chat);
-                }
-                runOnUiThread(() -> showSmsPreview(generation, preview));
-            } catch (org.json.JSONException invalidPreview) {
-                android.util.Log.w("PixelSms", "Could not prepare early SMS rows", invalidPreview);
-            }
+            postSmsPreview(generation, threads, grouped);
         }
         var mmsEntries = mmsRead.get();
         if (mmsEntries == null) return null;
@@ -715,6 +730,24 @@ public final class MainActivity extends Activity {
         return copy;
     }
 
+    private void postSmsPreview(int generation, java.util.Map<String, JSONObject> threads,
+                                java.util.Map<String, java.util.List<JSONObject>> grouped) {
+        var preview = new java.util.ArrayList<JSONObject>(threads.size());
+        try {
+            for (var entry : threads.entrySet()) {
+                JSONObject chat = copySmsObject(entry.getValue());
+                var newestFirst = grouped.get(entry.getKey());
+                JSONArray messages = new JSONArray();
+                for (int i = newestFirst.size() - 1; i >= 0; i--) messages.put(copySmsObject(newestFirst.get(i)));
+                put(chat, "messages", messages);
+                preview.add(chat);
+            }
+            runOnUiThread(() -> showSmsPreview(generation, preview));
+        } catch (org.json.JSONException invalidPreview) {
+            android.util.Log.w("PixelSms", "Could not prepare early SMS rows");
+        }
+    }
+
     private void showSmsPreview(int generation, java.util.List<JSONObject> preview) {
         if (generation != smsGeneration || !smsForeground || !smsLoading || locked ||
             selectedChat >= 0 || notificationSender != null) return;
@@ -763,20 +796,69 @@ public final class MainActivity extends Activity {
     }
 
     private void persistDeviceFlags() {
-        if (carrierStateStorageAvailable && !LocalEncryption.writeState(prefs, "deviceSmsState", deviceState.toString())) {
-            toast("Conversation settings could not be saved");
+        if (carrierStateStorageAvailable) {
+            if (LocalEncryption.writeState(prefs, "deviceSmsState", deviceState.toString())) {
+                loadedCarrierState = prefs.getString("deviceSmsState", null);
+                carrierStateLoaded = true;
+            } else toast("Conversation settings could not be saved");
         }
     }
 
     private void loadProtectedCarrierState() {
+        String raw = prefs.getString("deviceSmsState", null);
+        if (carrierStateLoaded && java.util.Objects.equals(loadedCarrierState, raw)) return;
+        applyProtectedCarrierState(readProtectedCarrierState());
+    }
+
+    private StoredCarrierState readProtectedCarrierState() {
         try {
             String saved = LocalEncryption.readState(prefs, "deviceSmsState", "{}");
-            carrierDirty |= !saved.equals(deviceState.toString());
-            deviceState = new JSONObject(saved);
-            carrierStateStorageAvailable = true;
+            return new StoredCarrierState(new JSONObject(saved), prefs.getString("deviceSmsState", null));
         } catch (org.json.JSONException | IllegalStateException unavailable) {
-            carrierStateStorageAvailable = false;
+            return null;
         }
+    }
+
+    private void applyProtectedCarrierState(StoredCarrierState stored) {
+        carrierStateStorageAvailable = stored != null;
+        if (stored != null) {
+            carrierDirty = true;
+            deviceState = stored.state();
+            loadedCarrierState = stored.raw();
+            carrierStateLoaded = true;
+        }
+    }
+
+    private void loadStartupStorage() {
+        smsWorker.execute(() -> {
+            JSONArray saved = null;
+            try {
+                saved = new JSONArray(LocalEncryption.readState(prefs, "conversations", "[]"));
+            } catch (org.json.JSONException | IllegalStateException unavailable) {
+                // Leave the encrypted record intact if Android cannot open it.
+            }
+            JSONArray local = saved;
+            StoredCarrierState stored = readProtectedCarrierState();
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                startupStoragePending = false;
+                localConversationStorageAvailable = local != null;
+                if (local != null) conversations = local;
+                applyProtectedCarrierState(stored);
+                if (!prefs.getBoolean("demoRemoved", false)) removeDemoMessages();
+                contactHandler.postDelayed(() -> {
+                    if (!isDestroyed()) cleanUp(true);
+                }, 350);
+                refreshThreadList(false);
+                if (tab == 3 && (!localConversationStorageAvailable || !carrierStateStorageAvailable)) render();
+                if (smsForeground) connectDeviceSms(false);
+                if (startupLaunchIntent != null) {
+                    Intent intent = startupLaunchIntent;
+                    startupLaunchIntent = null;
+                    handleLaunch(intent);
+                }
+            });
+        });
     }
 
     private void applyDeviceFlags(JSONObject chat) {
@@ -1052,8 +1134,6 @@ public final class MainActivity extends Activity {
     }
 
     private void render() {
-        float glideStart = dockGlideStart;
-        dockGlideStart = Float.NaN;
         cancelDockGlide();
         dockSelectionPill = null;
         indiaIdentity = PixelIdentity.availableInRegion(this);
@@ -1065,7 +1145,6 @@ public final class MainActivity extends Activity {
             draftText = "";
             attachment = "";
         }
-        cleanUp(false);
         colors();
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(background));
         getWindow().setStatusBarColor(Color.TRANSPARENT);
@@ -1086,6 +1165,11 @@ public final class MainActivity extends Activity {
         translationRows.clear();
         conversationScroll = null;
         pinConversationTail = false;
+        tabContentHost = null;
+        tabDockViews.clear();
+        java.util.Arrays.fill(tabPages, null);
+        java.util.Arrays.fill(tabThreadLists, null);
+        java.util.Arrays.fill(tabDockContent, null);
         root = new FrameLayout(this);
         root.setBackgroundColor(background);
         page = column();
@@ -1100,14 +1184,9 @@ public final class MainActivity extends Activity {
             root.addView(christmasStage, new FrameLayout.LayoutParams(-1, -1));
         }
         if (screenWallpaper != null) {
-            if (!addAppWallpaper(screenWallpaper)) addLandscape(screenWallpaper, scene, motion() && (tab == 0 || tab == 2 || scene == WorldThemes.JAPANESE_SHRINE || scene == WorldThemes.OLD_LONDON));
+            attachSharedWallpaper(screenWallpaper);
             View tint = new View(this);
             screenWallpaper.addView(tint, new FrameLayout.LayoutParams(-1, -1));
-            int fadedHeight = switch (tab) {
-                case 0 -> scene == 2 ? 475 : 312;
-                case 3 -> 275;
-                default -> 360;
-            };
             contentHost.addView(screenWallpaper);
             updateWallpaperMode = () -> {
                 boolean full = prefs.getBoolean("fullBackground", true);
@@ -1117,7 +1196,7 @@ public final class MainActivity extends Activity {
                         ? new int[]{255, 235, 173, 109, 96, 139, 255}
                         : new int[]{255, 250, 208, 63, 98, 208, 255},
                         new float[]{0, .10f, .24f, .47f, .64f, .87f, 1}));
-                screenWallpaper.setLayoutParams(new FrameLayout.LayoutParams(-1, full ? -1 : dp(fadedHeight),
+                screenWallpaper.setLayoutParams(new FrameLayout.LayoutParams(-1, full ? -1 : dp(360),
                     full ? Gravity.TOP : Gravity.BOTTOM));
                 root.requestApplyInsets();
             };
@@ -1178,18 +1257,65 @@ public final class MainActivity extends Activity {
         } else if (selectedChat >= 0) {
             conversation();
         } else {
-            switch (tab) {
-                case 0, 1 -> inbox();
-                case 2 -> themes();
-                case 3 -> settings();
-                default -> throw new IllegalStateException();
-            }
-            dock(glideStart);
+            tabContentHost = contentHost;
+            populateTabPage();
+            if (!searching && !selectionActive()) rememberTabPage();
+            dock(Float.NaN);
             if (!searching && (christmasStage != null || motion() && tab == 0 && scene == FestivalCalendar.DIWALI)) {
                 idleAnimationPage = christmasStage == null ? page : christmasStage;
                 idleAnimationPage.postDelayed(cacheIdleAnimationPage, 350);
             }
         }
+        root.requestApplyInsets();
+    }
+
+    private void populateTabPage() {
+        switch (tab) {
+            case 0, 1 -> inbox();
+            case 2 -> themes();
+            case 3 -> settings();
+            default -> throw new IllegalStateException();
+        }
+    }
+
+    private void rememberTabPage() {
+        tabPages[tab] = page;
+        if (tab < 2) {
+            tabThreadLists[tab] = threadList;
+            tabDockContent[tab] = inboxDockContent;
+        }
+    }
+
+    private void replaceTabPage(float glideStart) {
+        if (idleAnimationPage != null) {
+            idleAnimationPage.removeCallbacks(cacheIdleAnimationPage);
+            idleAnimationPage.setLayerType(View.LAYER_TYPE_NONE, null);
+            idleAnimationPage = null;
+        }
+        tabContentHost.removeView(page);
+        for (View item : tabDockViews) root.removeView(item);
+        tabDockViews.clear();
+        cancelDockGlide();
+        dockSelectionPill = null;
+        inboxDockContent = null;
+        liveDockSurface = null;
+        liveDockBlur = null;
+        threadList = null;
+        selectionCountLabel = null;
+        page = tabPages[tab];
+        boolean cached = page != null;
+        if (!cached) page = column();
+        tabContentHost.addView(page, new FrameLayout.LayoutParams(contentWidth(820, 24), -1,
+            Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        if (!cached) {
+            populateTabPage();
+            rememberTabPage();
+        } else if (tab < 2) {
+            threadList = tabThreadLists[tab];
+            inboxDockContent = tabDockContent[tab];
+            refreshThreadList(false);
+        }
+        dock(glideStart);
         root.requestApplyInsets();
     }
 
@@ -1426,8 +1552,8 @@ public final class MainActivity extends Activity {
 
     private boolean isSuspectedSpam(JSONObject chat) {
         String sender = senderOf(chat);
-        if (!deviceChat(chat) || !SpamDetection.available(this, sender) ||
-            !sender.equals(chat.optString("name"))) return false;
+        if (!deviceChat(chat) || !sender.equals(chat.optString("name")) ||
+            !SpamDetection.available(this, sender)) return false;
         JSONArray messages = chat.optJSONArray("messages");
         JSONObject newest = null;
         for (int i = messages.length() - 1; i >= 0; i--) {
@@ -1493,28 +1619,17 @@ public final class MainActivity extends Activity {
             return wallpaperFade(opacity, new float[]{0, .14f, .37f, .61f, .83f, 1});
         }
         if (!dark && scene == WorldThemes.OLD_LONDON) {
-            int[] opacity = switch (tab) {
-                case 2 -> new int[]{58, 42, 75, 88, 44, 80};
-                case 3 -> new int[]{102, 102, 123, 126, 79, 117};
-                default -> new int[]{71, 61, 110, 130, 111, 124};
-            };
+            int[] opacity = {102, 102, 123, 130, 111, 124};
             return wallpaperFade(color("#EBF7FC"), opacity, new float[]{0, .14f, .37f, .61f, .83f, 1});
         }
         if (dark) {
             // Text-heavy areas keep more shading. Let the art show through near the dock and card edges.
-            int[] opacity = switch (tab) {
-                case 2 -> new int[]{135, 104, 133, 115, 78, 128};
-                case 3 -> new int[]{161, 143, 150, 128, 96, 153};
-                default -> new int[]{156, 143, 152, 132, 76, 122};
-            };
+            int[] opacity = {161, 143, 152, 132, 96, 153};
             return wallpaperFade(opacity, new float[]{0, .14f, .37f, .61f, .83f, 1});
         }
         boolean darkArtwork = scene == NewFestival.UGADI || scene == NewFestival.GANESH;
-        int[] opacity = darkArtwork ? new int[]{194, 190, 199, 195, 166, 183} : switch (tab) {
-            case 2 -> new int[]{105, 88, 110, 108, 79, 103};
-            case 3 -> new int[]{148, 136, 148, 144, 118, 139};
-            default -> new int[]{126, 125, 139, 146, 122, 139};
-        };
+        int[] opacity = darkArtwork ? new int[]{194, 190, 199, 195, 166, 183}
+            : new int[]{148, 136, 148, 146, 122, 139};
         return wallpaperFade(mix(background, Color.WHITE, .22f), opacity,
             new float[]{0, .14f, .37f, .61f, .83f, 1});
     }
@@ -1776,10 +1891,11 @@ public final class MainActivity extends Activity {
         line.addView(content, new LinearLayout.LayoutParams(0, -2, 1));
         LinearLayout end = column();
         end.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        TextView time = label(item.time(), 11, muted, false);
+        TextView time = timestampLabel(item.time(), 11);
         time.setSingleLine();
         if (dark) {
-            for (TextView text : new TextView[]{title, subtitle, time}) text.setShadowLayer(dp(2), 0, dp(1), Color.BLACK);
+            title.setShadowLayer(dp(2), 0, dp(1), Color.BLACK);
+            subtitle.setShadowLayer(dp(2), 0, dp(1), Color.BLACK);
         }
         end.addView(time, new LinearLayout.LayoutParams(-2, -2));
         if (unread > 0) {
@@ -1890,7 +2006,7 @@ public final class MainActivity extends Activity {
         FrameLayout.LayoutParams dockParams = new FrameLayout.LayoutParams(contentWidth(560, 32), dp(innerLane ? 87 : 66),
             Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         dockParams.setMargins(dp(16), 0, dp(16), dp(9));
-        root.addView(dock, dockParams);
+        addTabDockView(dock, dockParams);
         dock.setClipChildren(false);
         if (blur) {
             View backdrop = new DockGlassBackdrop(this, inboxDockContent);
@@ -1941,11 +2057,16 @@ public final class MainActivity extends Activity {
         positionDockSelection(buttons, lens, lensSize, glideStart);
     }
 
+    private void addTabDockView(View view, FrameLayout.LayoutParams params) {
+        tabDockViews.add(view);
+        root.addView(view, params);
+    }
+
     private void addDockOrnaments(FrameLayout dock, boolean innerLane) {
         if (scene == FestivalCalendar.CHRISTMAS) {
             View sleigh = new SeasonalDockBorder(this, true, true);
             sleigh.setElevation(dp(10));
-            root.addView(sleigh, new FrameLayout.LayoutParams(contentWidth(592, 0), dp(100),
+            addTabDockView(sleigh, new FrameLayout.LayoutParams(contentWidth(592, 0), dp(100),
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
         } else if (scene == FestivalCalendar.DIWALI) {
             dock.addView(new SeasonalDockBorder(this, false, true), new FrameLayout.LayoutParams(-1, -1));
@@ -1978,7 +2099,7 @@ public final class MainActivity extends Activity {
                 dock.addView(ornament, size);
             } else {
                 size.bottomMargin = dp(77);
-                root.addView(ornament, size);
+                addTabDockView(ornament, size);
             }
         }
     }
@@ -1987,21 +2108,25 @@ public final class MainActivity extends Activity {
                                        float glideStart) {
         View target = buttons.getChildAt(tab);
         int inset = dp(2);
+        int[] previous = {-1, -1};
         buttons.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
             int width = target.getWidth() - 2 * inset;
             if (width <= 0) return;
+            int end = target.getLeft() + inset;
+            if (previous[0] == width && previous[1] == end) return;
+            previous[0] = width;
+            previous[1] = end;
             if (lens.getLayoutParams().width != width) {
                 lensSize.width = width;
                 lens.setLayoutParams(lensSize);
             }
-            float end = target.getLeft() + inset;
             cancelDockGlide();
             if (!Float.isNaN(glideStart) && dockMotion() && oldR == oldL && glideStart != end) {
                 lens.setTranslationX(glideStart);
                 float tabsToTravel = Math.abs(end - glideStart) / target.getWidth();
-                long duration = Math.round(290 + 65 * Math.min(2f, Math.max(0f, tabsToTravel - 1f)));
+                long duration = Math.max(65, Math.round(145 * tabsToTravel));
                 lens.animate().translationX(end).setDuration(duration)
-                    .setInterpolator(new android.view.animation.PathInterpolator(.27f, .72f, .23f, 1f))
+                    .setInterpolator(new android.view.animation.LinearInterpolator())
                     .start();
             } else {
                 lens.setTranslationX(end);
@@ -2015,17 +2140,22 @@ public final class MainActivity extends Activity {
 
     private void navigate(int destination) {
         if (tab == destination) return;
+        boolean reuseTabs = tabContentHost != null && !locked && selectedChat < 0 && !searching && !selectionActive();
         hideKeyboard();
         selectedThreads.clear();
         selecting = false;
-        if (dockSelectionPill != null && dockSelectionPill.getWidth() > 0) {
-            dockGlideStart = dockSelectionPill.getTranslationX();
-        }
+        float glideStart = dockSelectionPill != null && dockSelectionPill.getWidth() > 0 ?
+            dockSelectionPill.getTranslationX() : Float.NaN;
         tab = destination;
-        render();
+        if (reuseTabs) replaceTabPage(glideStart);
+        else render();
     }
 
     private void compose() {
+        if (startupStoragePending) {
+            toast("Loading conversations…");
+            return;
+        }
         LinearLayout content = sheet("New conversation");
         EditText name = glassInput("Name or number");
         name.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_AUTO_COMPLETE);
@@ -2444,10 +2574,11 @@ public final class MainActivity extends Activity {
         Landscape backdrop;
         int storedWallpaper = conversationWallpaper(chat);
         int artwork = storedWallpaper < 0 ? scene : storedWallpaper;
-        boolean appPhoto = wallpaper.isEmpty() && storedWallpaper < 0 && addAppWallpaper(wallpaperLayer);
+        boolean appPhoto = wallpaper.isEmpty() && storedWallpaper < 0 && currentAppWallpaper() != null;
         boolean themeArtwork = wallpaper.isEmpty() && !appPhoto;
         if (wallpaper.isEmpty()) {
-            backdrop = themeArtwork ? addLandscape(wallpaperLayer, artwork, motion()) : null;
+            backdrop = storedWallpaper < 0 ? attachSharedWallpaper(wallpaperLayer)
+                : addLandscape(wallpaperLayer, artwork, motion());
         } else {
             backdrop = null;
             ImageView photo = new ImageView(this);
@@ -2819,8 +2950,7 @@ public final class MainActivity extends Activity {
         if (!status.isEmpty()) stamp = status + " · " + stamp;
         if (festival >= 0) stamp = (NewFestival.includes(scene) ? NewFestival.art(scene).mark() : FESTIVAL_MARKS[festival]) + "  " + stamp;
         String timestamp = stamp;
-        TextView time = label((message.optBoolean("starred") ? "★  " : "") + timestamp,
-            10, outgoing ? color("#422A49") : muted, false);
+        TextView time = timestampLabel((message.optBoolean("starred") ? "★  " : "") + timestamp, 10);
         time.setGravity(Gravity.RIGHT);
         bubble.addView(time);
         LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(-2, -2);
@@ -3258,6 +3388,7 @@ public final class MainActivity extends Activity {
     }
 
     private void cleanUp(boolean canCompact) {
+        if (startupStoragePending) return;
         long now = System.currentTimeMillis();
         boolean auto = prefs.getBoolean("otpCleanup", false);
         boolean changed = false;
@@ -4490,7 +4621,7 @@ public final class MainActivity extends Activity {
         preview.setClipToOutline(true);
         boolean customWallpaper = addAppWallpaper(preview);
         if (!customWallpaper) {
-            Landscape liveArtwork = addLandscape(preview, scene, motion());
+            Landscape liveArtwork = addLandscape(preview, scene, false);
             if (scene == WorldThemes.JAPANESE_SHRINE) liveArtwork.enableShrinePreview();
         }
 
@@ -4553,8 +4684,7 @@ public final class MainActivity extends Activity {
             FrameLayout card = new FrameLayout(this);
             card.setBackground(shape(panel, 19));
             card.setClipToOutline(true);
-            card.addView(new Landscape(this, style, !dark,
-                style != WorldThemes.JAPANESE_SHRINE && style != WorldThemes.OLD_LONDON && !SeasonalThemes.hasArt(style) && motion(), false, false,
+            card.addView(new Landscape(this, style, !dark, false, false, false,
                 background == Color.BLACK), new FrameLayout.LayoutParams(-1, -1));
             if ("Navaratri · Nine days".equals(names[i])) {
                 FrameLayout.LayoutParams seal = new FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER);
@@ -5525,7 +5655,9 @@ public final class MainActivity extends Activity {
     }
 
     private void updateLauncherIcon() {
-        FestivalReceiver.refresh(this, prefs);
+        if (!contactWorker.isShutdown()) {
+            contactWorker.execute(() -> FestivalReceiver.refresh(getApplicationContext(), prefs));
+        }
     }
 
     private void lockedPage() {
@@ -5657,17 +5789,43 @@ public final class MainActivity extends Activity {
         return new File(getFilesDir(), APP_WALLPAPER);
     }
 
-    private boolean addAppWallpaper(FrameLayout host) {
-        if (!prefs.getBoolean(APP_WALLPAPER_ENABLED, true)) return false;
+    private android.graphics.Bitmap currentAppWallpaper() {
+        if (!prefs.getBoolean(APP_WALLPAPER_ENABLED, true)) return null;
         if (customAppWallpaper == null && appWallpaper().isFile()) {
             customAppWallpaper = android.graphics.BitmapFactory.decodeFile(appWallpaper().getPath());
         }
-        if (customAppWallpaper == null) return false;
+        return customAppWallpaper;
+    }
+
+    private Landscape attachSharedWallpaper(FrameLayout host) {
+        WallpaperStyle style = new WallpaperStyle(scene, dark, background == Color.BLACK, wideWindow(),
+            motion(), currentAppWallpaper());
+        if (!style.equals(sharedWallpaperStyle)) {
+            sharedWallpaperStyle = style;
+            sharedWallpaperArt = new FrameLayout(this);
+            sharedWallpaperArt.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            if (style.photo() == null) {
+                sharedWallpaperArt.addView(new Landscape(this, style.scene(), !style.dark(), style.motion(),
+                    style.wide(), false, style.amoled()), new FrameLayout.LayoutParams(-1, -1));
+            } else addWallpaperPhoto(sharedWallpaperArt, style.photo());
+        }
+        if (sharedWallpaperArt.getParent() instanceof ViewGroup previous) previous.removeView(sharedWallpaperArt);
+        host.addView(sharedWallpaperArt, new FrameLayout.LayoutParams(-1, -1));
+        return sharedWallpaperArt.getChildAt(0) instanceof Landscape landscape ? landscape : null;
+    }
+
+    private boolean addAppWallpaper(FrameLayout host) {
+        android.graphics.Bitmap photo = currentAppWallpaper();
+        if (photo == null) return false;
+        addWallpaperPhoto(host, photo);
+        return true;
+    }
+
+    private void addWallpaperPhoto(FrameLayout host, android.graphics.Bitmap photo) {
         ImageView image = new ImageView(this);
         image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        image.setImageBitmap(customAppWallpaper);
+        image.setImageBitmap(photo);
         host.addView(image, new FrameLayout.LayoutParams(-1, -1));
-        return true;
     }
 
     private void appWallpaperSettings() {
@@ -6193,6 +6351,15 @@ public final class MainActivity extends Activity {
         field.setTypeface(face);
         field.setBackgroundTintList(android.content.res.ColorStateList.valueOf(accent));
         return field;
+    }
+
+    private TextView timestampLabel(String value, int size) {
+        TextView time = label(value, size, dark ? color("#F4EFF8") : color("#28212E"), true);
+        if (!value.isBlank()) {
+            time.setBackground(shape(dark ? color("#251D30") : color("#F7F2FA"), 9));
+            time.setPadding(dp(5), dp(2), dp(5), dp(2));
+        }
+        return time;
     }
 
     private EditText glassInput(String hint) {

@@ -27,10 +27,21 @@ final class Landscape extends View {
     private static final LruCache<Integer, Bitmap> FESTIVAL_PHOTOS = new LruCache<>(10 * 1024 * 1024) {
         @Override protected int sizeOf(Integer resource, Bitmap bitmap) { return bitmap.getAllocationByteCount(); }
     };
+    private static final java.util.concurrent.Executor PHOTO_DECODER =
+        java.util.concurrent.Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task, "pixel-wallpaper-decoder");
+            thread.setDaemon(true);
+            thread.setPriority(Thread.NORM_PRIORITY - 1);
+            return thread;
+        });
     private record SceneKey(int style, boolean daylight, boolean preserveAspect, int width, int height) {}
 
     private Picture scene;
     private Bitmap backdrop;
+    private Bitmap photoBitmap;
+    private int photoCacheKey;
+    private int requestedPhotoKey;
+    private int failedPhotoKey;
     private final int photoResource;
     private final RectF photoBounds = new RectF();
     private final RectF artBounds = new RectF(0, 0, 360, 520);
@@ -122,6 +133,10 @@ final class Landscape extends View {
         float seconds = (now - started) / 1000f;
         boolean shrine = style == WorldThemes.JAPANESE_SHRINE;
         boolean photoDrawn = !particlesOnly && photoResource != 0 && drawFestivalPhoto(canvas, seconds);
+        if (!photoDrawn && requestedPhotoKey != 0) {
+            canvas.drawColor(daylight ? 0xffece4ee : 0xff17121f);
+            return;
+        }
         canvas.save();
         float scale = coverScale();
         if (shrine || style == WorldThemes.OLD_LONDON) {
@@ -182,26 +197,30 @@ final class Landscape extends View {
     }
 
     private boolean drawFestivalPhoto(Canvas canvas, float seconds) {
-        if (backdrop == null) {
-            boolean thumbnail = getHeight() < dpForPhoto(200) && getWidth() < dpForPhoto(320);
-            int cacheKey = thumbnail ? -photoResource : photoResource;
-            backdrop = FESTIVAL_PHOTOS.get(cacheKey);
-            if (backdrop == null) {
-                var options = new BitmapFactory.Options();
-                options.inSampleSize = thumbnail ? 2 : 1;
-                backdrop = BitmapFactory.decodeResource(getResources(), photoResource, options);
-                if (backdrop == null) return false;
-                FESTIVAL_PHOTOS.put(cacheKey, backdrop);
-            }
+        boolean thumbnail = getHeight() < dpForPhoto(200) && getWidth() < dpForPhoto(320);
+        int key = thumbnail ? -photoResource : photoResource;
+        if (photoCacheKey != key || photoBitmap == null) {
+            photoBitmap = FESTIVAL_PHOTOS.get(key);
+            photoCacheKey = key;
         }
+        if (photoBitmap == null) {
+            if (failedPhotoKey == key) return false;
+            if (canvas.isHardwareAccelerated()) {
+                if (requestedPhotoKey != key) requestPhoto(key, thumbnail);
+                return false;
+            }
+            photoBitmap = decodePhoto(getResources(), photoResource, key, thumbnail);
+            if (photoBitmap == null) return false;
+        }
+        Bitmap photo = photoBitmap;
         boolean shrinePhoto = style == WorldThemes.JAPANESE_SHRINE;
         if (shrinePhoto || style == WorldThemes.OLD_LONDON) {
             if (!shrinePreview && !motion && getHeight() < dpForPhoto(160)) {
-                float height = getWidth() * (float) backdrop.getHeight() / backdrop.getWidth();
+                float height = getWidth() * (float) photo.getHeight() / photo.getWidth();
                 if (height > getHeight()) {
                     float top = (getHeight() - height) * (shrinePhoto ? .36f : .52f);
                     photoBounds.set(0, top, getWidth(), top + height);
-                    canvas.drawBitmap(backdrop, null, photoBounds, bitmapPaint);
+                    canvas.drawBitmap(photo, null, photoBounds, bitmapPaint);
                     return true;
                 }
             }
@@ -212,7 +231,7 @@ final class Landscape extends View {
                     daylight ? 0xffc9e3f4 : 0xff15253a);
                 photoBounds.set(0, 0, getWidth(), getHeight());
                 bitmapPaint.setAlpha(90);
-                canvas.drawBitmap(backdrop, null, photoBounds, bitmapPaint);
+                canvas.drawBitmap(photo, null, photoBounds, bitmapPaint);
                 bitmapPaint.setAlpha(255);
             }
             canvas.save();
@@ -220,27 +239,57 @@ final class Landscape extends View {
             canvas.scale(width / 360f, getHeight() / 520f);
             if (motion && shrinePhoto) {
                 if (shrineCanopy == null) shrineCanopy = new ShrineScene.Canopy();
-                shrineCanopy.draw(canvas, backdrop, bitmapPaint, seconds);
+                shrineCanopy.draw(canvas, photo, bitmapPaint, seconds);
             } else {
-                canvas.drawBitmap(backdrop, null, artBounds, bitmapPaint);
+                canvas.drawBitmap(photo, null, artBounds, bitmapPaint);
             }
             canvas.restore();
             return true;
         }
-        float horizontal = getWidth() / (float) backdrop.getWidth();
-        float vertical = getHeight() / (float) backdrop.getHeight();
+        float horizontal = getWidth() / (float) photo.getWidth();
+        float vertical = getHeight() / (float) photo.getHeight();
         // On wide screens, keep the top and bottom artwork in view.
         boolean fit = preserveAspect && getHeight() >= getWidth() * .55f && horizontal > vertical;
         float scale = fit ? vertical : Math.max(horizontal, vertical);
-        float width = backdrop.getWidth() * scale, height = backdrop.getHeight() * scale;
+        float width = photo.getWidth() * scale, height = photo.getHeight() * scale;
         float left = (getWidth() - width) / 2;
         float top = getHeight() < dpForPhoto(430) ? getHeight() - height : (getHeight() - height) / 2;
         if (fit) canvas.drawColor(style == NewFestival.UGADI ? 0xff061912 :
             style == NewFestival.GANESH ? 0xff18061d :
                 daylight ? 0xfff8ebe5 : photoResource == R.drawable.wallpaper_holi_amoled ? Color.BLACK : 0xff1a102d);
         photoBounds.set(left, top, left + width, top + height);
-        canvas.drawBitmap(backdrop, null, photoBounds, bitmapPaint);
+        canvas.drawBitmap(photo, null, photoBounds, bitmapPaint);
         return true;
+    }
+
+    private void requestPhoto(int key, boolean thumbnail) {
+        requestedPhotoKey = key;
+        var target = new java.lang.ref.WeakReference<>(this);
+        var resources = getResources();
+        int artwork = photoResource;
+        PHOTO_DECODER.execute(() -> {
+            Bitmap photo = decodePhoto(resources, artwork, key, thumbnail);
+            Landscape view = target.get();
+            if (view == null) return;
+            view.post(() -> {
+                if (view.requestedPhotoKey != key) return;
+                view.requestedPhotoKey = 0;
+                view.failedPhotoKey = photo == null ? key : 0;
+                view.photoCacheKey = key;
+                view.photoBitmap = photo;
+                view.invalidate();
+            });
+        });
+    }
+
+    private static Bitmap decodePhoto(android.content.res.Resources resources, int artwork, int key, boolean thumbnail) {
+        Bitmap cached = FESTIVAL_PHOTOS.get(key);
+        if (cached != null) return cached;
+        var options = new BitmapFactory.Options();
+        options.inSampleSize = thumbnail ? 2 : 1;
+        Bitmap decoded = BitmapFactory.decodeResource(resources, artwork, options);
+        if (decoded != null) FESTIVAL_PHOTOS.put(key, decoded);
+        return decoded;
     }
 
     private float dpForPhoto(int dp) {

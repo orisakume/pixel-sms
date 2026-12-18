@@ -37,9 +37,9 @@ final class BlockedSenders {
     }
 
     static boolean blocksUnknown(Context context, String sender) {
-        return key(sender).matches("[0-9]{3,20}") &&
-            context.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED &&
-            context.getSharedPreferences("pixel", Context.MODE_PRIVATE).getBoolean(UNKNOWN, false);
+        return context.getSharedPreferences("pixel", Context.MODE_PRIVATE).getBoolean(UNKNOWN, false) &&
+            key(sender).matches("[0-9]{3,20}") &&
+            context.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED;
     }
 
     static String key(String sender) {
