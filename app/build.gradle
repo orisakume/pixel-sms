@@ -18,9 +18,16 @@ android {
         versionCode 18
         versionName '1.8.12'
         testInstrumentationRunner 'com.pixelsms.app.PixelQaInstrumentation'
+        manifestPlaceholders = [appLabel: 'Pixel SMS']
     }
 
     buildTypes {
+        parallelTest {
+            initWith debug
+            applicationIdSuffix '.preview'
+            manifestPlaceholders = [appLabel: 'Pixel SMS Test']
+            matchingFallbacks = ['debug']
+        }
         release {
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')

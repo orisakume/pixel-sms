@@ -15,7 +15,7 @@
     <queries>
         <package android:name="com.coloros.translate" />
     </queries>
-    <application android:label="Pixel SMS" android:icon="@drawable/logo"
+    <application android:label="${appLabel}" android:icon="@drawable/logo"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -37,7 +37,7 @@
             </intent-filter>
         </activity>
         <activity android:name=".LauncherActivity" android:exported="false"
-            android:taskAffinity="com.pixelsms.app.launcher"
+            android:taskAffinity="${applicationId}.launcher"
             android:theme="@style/PixelLauncherTheme"
             android:noHistory="true" android:excludeFromRecents="true" />
         <activity-alias android:name=".Pixel" android:targetActivity=".LauncherActivity"

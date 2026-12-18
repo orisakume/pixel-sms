@@ -87,7 +87,7 @@ public final class FestivalReceiver extends BroadcastReceiver {
         if (Build.VERSION.SDK_INT >= 33) {
             var updates = new ArrayList<PackageManager.ComponentEnabledSetting>();
             for (int i = 0; i < ALIASES.length; i++) {
-                ComponentName component = new ComponentName(context, context.getPackageName() + ALIASES[i]);
+                ComponentName component = new ComponentName(context, FestivalReceiver.class.getPackage().getName() + ALIASES[i]);
                 int state = enabledState(i == keep);
                 if (manager.getComponentEnabledSetting(component) != state) {
                     updates.add(new PackageManager.ComponentEnabledSetting(component, state, flags));
@@ -97,7 +97,7 @@ public final class FestivalReceiver extends BroadcastReceiver {
         } else {
             for (int i = 0; i < ALIASES.length; i++) {
                 int index = (keep + i) % ALIASES.length;
-                ComponentName component = new ComponentName(context, context.getPackageName() + ALIASES[index]);
+                ComponentName component = new ComponentName(context, FestivalReceiver.class.getPackage().getName() + ALIASES[index]);
                 int state = enabledState(index == keep);
                 if (manager.getComponentEnabledSetting(component) != state) manager.setComponentEnabledSetting(component, state, flags);
             }
