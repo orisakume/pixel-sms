@@ -189,6 +189,8 @@ public final class MainActivity extends Activity {
     private final android.util.ArrayMap<String, Typeface> bundledFaces = new android.util.ArrayMap<>();
 
     private Typeface face = Typeface.DEFAULT;
+    private boolean localConversationStorageAvailable = true;
+    private boolean carrierStateStorageAvailable = true;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -204,17 +206,20 @@ public final class MainActivity extends Activity {
         }
         prefs = getSharedPreferences("pixel", MODE_PRIVATE);
         sendResults = getSharedPreferences(NativeSms.RESULTS, MODE_PRIVATE);
+        smsWorker.execute(() -> ScheduledSms.migrateLegacy(getApplicationContext()));
         RotationState rotation = getLastNonConfigurationInstance() instanceof RotationState prior ? prior : null;
         if (rotation != null) {
             conversations = rotation.conversations();
             inboxState = rotation.inboxState();
             hasCarrierSnapshot = rotation.hasCarrierSnapshot();
         } else {
-            try { conversations = new JSONArray(prefs.getString("conversations", "[]")); }
-            catch (org.json.JSONException ignored) { conversations = new JSONArray(); }
+            try { conversations = new JSONArray(LocalEncryption.readState(prefs, "conversations", "[]")); }
+            catch (org.json.JSONException | IllegalStateException unavailable) {
+                localConversationStorageAvailable = false;
+                conversations = new JSONArray();
+            }
         }
-        try { deviceState = new JSONObject(prefs.getString("deviceSmsState", "{}")); }
-        catch (org.json.JSONException ignored) { deviceState = new JSONObject(); }
+        loadProtectedCarrierState();
         if (!prefs.getBoolean("demoRemoved", false)) removeDemoMessages();
         if (state != null) {
             tab = state.getInt("tab");
@@ -339,10 +344,7 @@ public final class MainActivity extends Activity {
         }
         CarrierMaintenance.opened();
         smsForeground = true;
-        String savedDeviceState = prefs.getString("deviceSmsState", "{}");
-        carrierDirty |= !savedDeviceState.equals(deviceState.toString());
-        try { deviceState = new JSONObject(savedDeviceState); }
-        catch (org.json.JSONException ignored) { deviceState = new JSONObject(); }
+        loadProtectedCarrierState();
         android.content.IntentFilter filter = new android.content.IntentFilter(Intent.ACTION_DATE_CHANGED);
         filter.addAction(Intent.ACTION_TIME_CHANGED);
         filter.addAction(Intent.ACTION_TIMEZONE_CHANGED);
@@ -467,12 +469,15 @@ public final class MainActivity extends Activity {
     }
 
     private void save() {
+        if (!localConversationStorageAvailable) return;
         JSONArray local = new JSONArray();
         for (int i = 0; i < conversations.length(); i++) {
             JSONObject chat = conversations.optJSONObject(i);
             if (!deviceChat(chat)) local.put(chat);
         }
-        prefs.edit().putString("conversations", local.toString()).apply();
+        if (!LocalEncryption.writeState(prefs, "conversations", local.toString())) {
+            toast("Local conversations could not be saved");
+        }
     }
 
     private static boolean deviceChat(JSONObject chat) {
@@ -746,7 +751,20 @@ public final class MainActivity extends Activity {
     }
 
     private void persistDeviceFlags() {
-        prefs.edit().putString("deviceSmsState", deviceState.toString()).apply();
+        if (carrierStateStorageAvailable && !LocalEncryption.writeState(prefs, "deviceSmsState", deviceState.toString())) {
+            toast("Conversation settings could not be saved");
+        }
+    }
+
+    private void loadProtectedCarrierState() {
+        try {
+            String saved = LocalEncryption.readState(prefs, "deviceSmsState", "{}");
+            carrierDirty |= !saved.equals(deviceState.toString());
+            deviceState = new JSONObject(saved);
+            carrierStateStorageAvailable = true;
+        } catch (org.json.JSONException | IllegalStateException unavailable) {
+            carrierStateStorageAvailable = false;
+        }
     }
 
     private void applyDeviceFlags(JSONObject chat) {
@@ -3102,7 +3120,10 @@ public final class MainActivity extends Activity {
                 glassDialog.dismiss();
                 String sender = senderOf(chat);
                 Runnable change = () -> {
-                    PrivateSenders.set(this, sender, !privateChat);
+                    if (!PrivateSenders.set(this, sender, !privateChat)) {
+                        toast("Private conversation settings could not be saved");
+                        return;
+                    }
                     if (!privateChat) {
                         SmsNotifications.cancel(this, sender);
                         back();
@@ -4528,6 +4549,7 @@ public final class MainActivity extends Activity {
         SharedPreferences options = SmsNotifications.conversationOptions(this);
         String mutedKey = SmsNotifications.optionKey(sender, "muted");
         String previewKey = SmsNotifications.optionKey(sender, "preview");
+        String snoozeKey = SmsNotifications.optionKey(sender, "snoozedUntil");
         boolean muted = options.getBoolean(mutedKey, false);
         LinearLayout content = sheet("Conversation notifications");
         actionTile(content, muted ? "Unmute conversation" : "Mute conversation", null, () -> {
@@ -4535,6 +4557,24 @@ public final class MainActivity extends Activity {
             if (!muted) SmsNotifications.cancel(this, sender);
             replaceIdentitySheet(() -> conversationNotifications(sender));
         });
+        long snoozedUntil = options.getLong(snoozeKey, 0);
+        if (snoozedUntil > System.currentTimeMillis()) {
+            String until = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,
+                java.text.DateFormat.SHORT).format(new java.util.Date(snoozedUntil));
+            actionTile(content, "End snooze", "Snoozed until " + until, () -> {
+                options.edit().remove(snoozeKey).apply();
+                replaceIdentitySheet(() -> conversationNotifications(sender));
+            });
+        } else {
+            actionTile(content, "Snooze notifications", "Resume alerts automatically", () ->
+                replaceIdentitySheet(() -> choose("Snooze notifications",
+                    new String[]{"30 minutes", "1 hour", "8 hours", "1 day"}, -1, selection -> {
+                        long[] durationMinutes = {30, 60, 480, 1440};
+                        options.edit().putLong(snoozeKey, System.currentTimeMillis() +
+                            durationMinutes[selection] * 60_000).apply();
+                        SmsNotifications.cancel(this, sender);
+                    })));
+        }
         String[] previews = SmsNotifications.PREVIEW_OPTIONS;
         int preview = Math.max(0, Math.min(previews.length - 1, options.getInt(previewKey, 0)));
         actionTile(content, "Notification previews", previews[preview], () ->
@@ -4927,9 +4967,40 @@ public final class MainActivity extends Activity {
         quickSettingTile(content, "Automatic spam detection", SpamDetection.ENABLED, SpamDetection.DEFAULT_ENABLED);
         actionTile(content, "Spam", "Review suspected spam",
             () -> openOrganizedInbox(OrganizedInbox.SPAM));
+        actionTile(content, "Muted keywords", "Silence alerts that contain your words or phrases", this::editMutedKeywords);
         actionTile(content, "Blocked", "Manage blocked senders",
             () -> openOrganizedInbox(OrganizedInbox.BLOCKED));
         showSheet(content);
+    }
+
+    private void editMutedKeywords() {
+        String current;
+        try {
+            current = MutedKeywords.get(this);
+        } catch (IllegalStateException unavailable) {
+            toast("Muted keywords could not be loaded");
+            return;
+        }
+        replaceIdentitySheet(() -> {
+            LinearLayout content = sheet("Muted keywords");
+            section(content, "Enter one word or phrase per line. Matching messages still appear in your inbox.");
+            EditText input = new EditText(this);
+            input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+            input.setFilters(new android.text.InputFilter[]{
+                new android.text.InputFilter.LengthFilter(MutedKeywords.MAX_LENGTH)});
+            input.setMinLines(4);
+            input.setHint("Words or phrases");
+            input.setText(current);
+            content.addView(input);
+            actionTile(content, "Save muted keywords", null, () -> {
+                if (MutedKeywords.set(this, input.getText().toString())) {
+                    replaceIdentitySheet(this::pixelShieldSettings);
+                } else {
+                    toast("Muted keywords could not be saved");
+                }
+            });
+            showSheet(content);
+        });
     }
 
     private void pixelIdentitySettings() {

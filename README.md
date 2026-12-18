@@ -69,6 +69,8 @@ Search and New conversation can match names and numbers in the device address bo
 - In **Settings → App lock**, choose when to lock after leaving the app. App lock and Screen privacy protect the app preview in Android Recents.
 - Tap a highlighted web address in a chat to see its domain and offline Pixel Shield warnings before opening it. Long-press to copy the address.
 - Open **Conversation options → Conversation notifications** to mute a sender, show the sender without the message text in alerts, or hide notifications from the lock screen.
+- Use **Snooze notifications** in the same menu to silence alerts for 30 minutes, 1 hour, 8 hours, or 1 day. Under **Settings → Pixel Shield → Muted keywords**, enter one phrase per line to silence matching alerts. Messages still arrive in the inbox.
+- Pixel SMS encrypts its private-sender list, scheduled SMS, local conversations, and conversation metadata using a key stored in Android Keystore. Android manages the underlying carrier SMS and MMS history. Older Pixel SMS builds cannot read the new encrypted app data.
 - Hold a message and choose **Star message**, then open **Inbox options → Starred messages** to find it again.
 
 ## Device SMS

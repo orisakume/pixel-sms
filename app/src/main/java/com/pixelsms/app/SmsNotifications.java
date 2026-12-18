@@ -36,6 +36,12 @@ final class SmsNotifications {
         return option + ":" + BlockedSenders.key(sender);
     }
 
+    static boolean alertsMuted(Context context, String sender, long now) {
+        SharedPreferences options = conversationOptions(context);
+        return options.getBoolean(optionKey(sender, "muted"), false) ||
+            options.getLong(optionKey(sender, "snoozedUntil"), 0) > now;
+    }
+
     static void ensureChannel(Context context) {
         manager(context).createNotificationChannel(new NotificationChannel(CHANNEL, "Incoming messages",
             NotificationManager.IMPORTANCE_DEFAULT));
@@ -148,7 +154,7 @@ final class SmsNotifications {
 
     static void post(Context context, String sender, String body, long arrival) {
         if (BlockedSenders.contains(context, sender) || PrivateSenders.contains(context, sender)) return;
-        if (conversationOptions(context).getBoolean(optionKey(sender, "muted"), false)) return;
+        if (alertsMuted(context, sender, System.currentTimeMillis()) || MutedKeywords.silences(context, body)) return;
         boolean locked = context.getSharedPreferences("pixel", Context.MODE_PRIVATE).getBoolean("lock", false);
         boolean candidate = SpamDetection.available(context, sender) && SpamDetection.matches(body);
         ContactProfile contact = !locked || candidate ? contactProfile(context, sender) : null;

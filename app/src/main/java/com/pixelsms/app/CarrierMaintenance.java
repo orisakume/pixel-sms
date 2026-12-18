@@ -37,9 +37,15 @@ public final class CarrierMaintenance extends JobService {
 
     @Override public boolean onStartJob(JobParameters params) {
         if (openActivities.get() > 0 || !NativeMms.isDefault(this)) return false;
-        current = params;
         var prefs = getSharedPreferences("pixel", MODE_PRIVATE);
-        JSONObject snapshot = state(prefs.getString("deviceSmsState", "{}"));
+        JSONObject snapshot;
+        try {
+            snapshot = state(LocalEncryption.readState(prefs, "deviceSmsState", "{}"));
+        } catch (IllegalStateException unavailable) {
+            new Handler(getMainLooper()).post(() -> jobFinished(params, true));
+            return true;
+        }
+        current = params;
         boolean auto = prefs.getBoolean("otpCleanup", false);
         long now = System.currentTimeMillis();
         worker.execute(() -> {
@@ -59,12 +65,21 @@ public final class CarrierMaintenance extends JobService {
                 if (current != params) return;
                 current = null;
                 if (openActivities.get() == 0 && NativeMms.isDefault(this)) {
-                    JSONObject latest = state(prefs.getString("deviceSmsState", "{}"));
+                    JSONObject latest;
+                    try {
+                        latest = state(LocalEncryption.readState(prefs, "deviceSmsState", "{}"));
+                    } catch (IllegalStateException unavailable) {
+                        jobFinished(params, true);
+                        return;
+                    }
                     for (CarrierTrash.Purge item : completed) CarrierTrash.finish(latest, item);
                     boolean mayArchive = prefs.getBoolean("otpCleanup", false);
                     if (mayArchive) for (Code code : codes) archive(latest, code, now);
                     if (!completed.isEmpty() || mayArchive && !codes.isEmpty()) {
-                        prefs.edit().putString("deviceSmsState", latest.toString()).apply();
+                        if (!LocalEncryption.writeState(prefs, "deviceSmsState", latest.toString())) {
+                            jobFinished(params, true);
+                            return;
+                        }
                     }
                 }
                 jobFinished(params, false);

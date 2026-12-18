@@ -22,12 +22,12 @@ public final class ScheduledSms extends BroadcastReceiver {
         return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE);
     }
 
-    static boolean add(Context context, String number, String body, int sim, long when) {
+    static synchronized boolean add(Context context, String number, String body, int sim, long when) {
         String id = java.util.UUID.randomUUID().toString();
         try {
             JSONObject entry = new JSONObject().put("number", number).put("body", body)
                 .put("sim", sim).put("when", when);
-            if (!queue(context).edit().putString(id, entry.toString()).commit()) return false;
+            if (!queue(context).edit().putString(id, seal(id, entry)).commit()) return false;
             arm(context, id, when);
             return true;
         } catch (RuntimeException | org.json.JSONException error) {
@@ -41,14 +41,14 @@ public final class ScheduledSms extends BroadcastReceiver {
             AlarmManager.RTC_WAKEUP, Math.max(when, System.currentTimeMillis()), alarm(context, id));
     }
 
-    static boolean update(Context context, String id, String number, String body, long when) {
+    static synchronized boolean update(Context context, String id, String number, String body, long when) {
         SharedPreferences queue = queue(context);
         String old = queue.getString(id, null);
         if (old == null || when <= System.currentTimeMillis()) return false;
         try {
-            JSONObject entry = new JSONObject(old);
+            JSONObject entry = new JSONObject(LocalEncryption.open("scheduled:" + id, old));
             entry.put("number", number).put("body", body).put("when", when).put("failed", false);
-            if (!queue.edit().putString(id, entry.toString()).commit()) return false;
+            if (!queue.edit().putString(id, seal(id, entry)).commit()) return false;
             try {
                 arm(context, id, when);
                 return true;
@@ -56,27 +56,36 @@ public final class ScheduledSms extends BroadcastReceiver {
                 queue.edit().putString(id, old).commit();
                 return false;
             }
-        } catch (org.json.JSONException invalid) {
+        } catch (org.json.JSONException | IllegalStateException invalid) {
             return false;
         }
     }
 
-    static void cancel(Context context, String id) {
+    static synchronized void cancel(Context context, String id) {
         queue(context).edit().remove(id).commit();
         context.getSystemService(AlarmManager.class).cancel(alarm(context, id));
     }
 
-    static java.util.List<Entry> entries(Context context) {
+    static synchronized java.util.List<Entry> entries(Context context) {
         var rows = new java.util.ArrayList<Entry>();
-        for (var item : queue(context).getAll().entrySet()) {
+        SharedPreferences queue = queue(context);
+        SharedPreferences.Editor migration = queue.edit();
+        boolean migrate = false;
+        for (var item : queue.getAll().entrySet()) {
+            if (!(item.getValue() instanceof String raw)) continue;
             try {
-                JSONObject json = new JSONObject((String) item.getValue());
+                JSONObject json = new JSONObject(LocalEncryption.open("scheduled:" + item.getKey(), raw));
                 rows.add(new Entry(item.getKey(), json.getString("number"), json.getString("body"),
                     json.getInt("sim"), json.getLong("when"), json.optBoolean("failed")));
-            } catch (org.json.JSONException invalid) {
+                if (!LocalEncryption.isEncrypted(raw)) {
+                    migration.putString(item.getKey(), seal(item.getKey(), json));
+                    migrate = true;
+                }
+            } catch (org.json.JSONException | IllegalStateException invalid) {
                 android.util.Log.w("PixelSms", "Invalid scheduled SMS entry");
             }
         }
+        if (migrate) migration.apply();
         rows.sort(java.util.Comparator.comparingLong(Entry::when));
         return rows;
     }
@@ -87,7 +96,23 @@ public final class ScheduledSms extends BroadcastReceiver {
         }
     }
 
+    static synchronized void migrateLegacy(Context context) {
+        boolean needsMigration = queue(context).getAll().values().stream()
+            .anyMatch(value -> value instanceof String raw && !LocalEncryption.isEncrypted(raw));
+        if (needsMigration) entries(context);
+    }
+
+    private static String seal(String id, JSONObject entry) {
+        return LocalEncryption.seal("scheduled:" + id, entry.toString());
+    }
+
     @Override public void onReceive(Context context, Intent intent) {
+        synchronized (ScheduledSms.class) {
+            receive(context, intent);
+        }
+    }
+
+    private void receive(Context context, Intent intent) {
         if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
             rearm(context);
             return;
@@ -100,13 +125,15 @@ public final class ScheduledSms extends BroadcastReceiver {
         String raw = queue.getString(id, null);
         if (raw == null) return;
         try {
-            JSONObject entry = new JSONObject(raw);
+            JSONObject entry = new JSONObject(LocalEncryption.open("scheduled:" + id, raw));
             if (entry.optBoolean("failed")) return;
             long when = entry.getLong("when");
             if (when > System.currentTimeMillis()) {
                 arm(context, id, when);
                 return;
             }
+            // Prepare the encrypted failure record before claiming the send.
+            String failed = seal(id, entry.put("failed", true));
             // Claim the send durably before handing it to the carrier to avoid duplicate sends.
             if (!queue.edit().remove(id).commit()) return;
             try {
@@ -115,11 +142,13 @@ public final class ScheduledSms extends BroadcastReceiver {
                 }
                 NativeSms.send(context, entry.getString("number"), entry.getString("body"), entry.getInt("sim"));
             } catch (RuntimeException | org.json.JSONException failure) {
-                queue.edit().putString(id, entry.put("failed", true).toString()).apply();
+                queue.edit().putString(id, failed).apply();
                 android.util.Log.w("PixelSms", "Scheduled SMS could not be sent");
             }
         } catch (org.json.JSONException invalid) {
             cancel(context, id);
+        } catch (IllegalStateException unavailable) {
+            android.util.Log.w("PixelSms", "Scheduled SMS data unavailable");
         }
     }
 }

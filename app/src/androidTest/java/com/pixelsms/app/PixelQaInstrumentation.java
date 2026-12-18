@@ -351,7 +351,10 @@ public final class PixelQaInstrumentation extends Instrumentation {
         try {
             JSONObject chat = chat("Private QA", "Hidden fixture", "SMS", "Personal", false).put("number", sender);
             set(activity, "conversations", new JSONArray().put(chat));
-            PrivateSenders.set(context, sender, true);
+            expect(PrivateSenders.set(context, sender, true), "Private sender could not be stored");
+            var privatePrefs = context.getSharedPreferences("private_sms", Context.MODE_PRIVATE);
+            expect(LocalEncryption.isEncrypted(privatePrefs.getString("encrypted_senders", "")) &&
+                !privatePrefs.contains(BlockedSenders.key(sender)), "Private sender was stored in plaintext");
             render(0);
             expect(!hasLabel((View) get(activity, "root"), "Private QA"), "Private sender leaked into Inbox");
             render(1);
@@ -443,11 +446,26 @@ public final class PixelQaInstrumentation extends Instrumentation {
 
     private void exerciseScheduledSms() {
         long future = System.currentTimeMillis() + 3_600_000;
+        var queue = context.getSharedPreferences("scheduled_sms", Context.MODE_PRIVATE);
+        String legacyId = java.util.UUID.randomUUID().toString();
+        try {
+            var legacy = new JSONObject().put("number", FIXTURE_SENDER).put("body", "Legacy scheduled fixture")
+                .put("sim", -1).put("when", future);
+            queue.edit().putString(legacyId, legacy.toString()).commit();
+            expect(ScheduledSms.entries(context).stream().anyMatch(item -> item.id().equals(legacyId) &&
+                item.body().equals("Legacy scheduled fixture")), "Legacy scheduled SMS was lost");
+            expect(LocalEncryption.isEncrypted(queue.getString(legacyId, "")), "Legacy schedule was not encrypted");
+        } catch (org.json.JSONException invalid) {
+            throw new AssertionError(invalid);
+        } finally {
+            ScheduledSms.cancel(context, legacyId);
+        }
         var before = ScheduledSms.entries(context).stream().map(ScheduledSms.Entry::id).collect(java.util.stream.Collectors.toList());
         expect(ScheduledSms.add(context, FIXTURE_SENDER, "Scheduled SMS fixture", -1, future), "Could not queue SMS");
         var entry = ScheduledSms.entries(context).stream().filter(item -> !before.contains(item.id()))
             .findFirst().orElseThrow();
         try {
+            expect(LocalEncryption.isEncrypted(queue.getString(entry.id(), "")), "New scheduled SMS is plaintext");
             expect(entry.when() == future && entry.number().equals(FIXTURE_SENDER), "Schedule did not persist");
             expect(ScheduledSms.update(context, entry.id(), "2025550198", "Edited fixture", future + 600_000),
                 "Scheduled SMS could not be edited");
@@ -1797,6 +1815,8 @@ public final class PixelQaInstrumentation extends Instrumentation {
         var options = SmsNotifications.conversationOptions(context);
         String mute = SmsNotifications.optionKey(sender, "muted");
         String preview = SmsNotifications.optionKey(sender, "preview");
+        String snooze = SmsNotifications.optionKey(sender, "snoozedUntil");
+        String previousKeywords = prefs.getString("mutedKeywords", null);
         var provider = android.provider.Telephony.Sms.CONTENT_URI;
         var resolver = context.getContentResolver();
         java.io.File input = java.io.File.createTempFile("restore-sms", ".json", context.getCacheDir());
@@ -1844,6 +1864,19 @@ public final class PixelQaInstrumentation extends Instrumentation {
             SmsNotifications.post(context, sender, body, date);
             expect(java.util.Arrays.stream(context.getSystemService(NotificationManager.class).getActiveNotifications())
                 .noneMatch(notification -> sender.equals(notification.getTag())), "Muted notification posted");
+            options.edit().remove(mute).putLong(snooze, date + 60_000).apply();
+            expect(SmsNotifications.alertsMuted(context, sender, date) &&
+                !SmsNotifications.alertsMuted(context, sender, date + 60_000), "Snooze did not expire");
+            SmsNotifications.post(context, sender, body, date);
+            expect(java.util.Arrays.stream(context.getSystemService(NotificationManager.class).getActiveNotifications())
+                .noneMatch(notification -> sender.equals(notification.getTag())), "Snoozed notification posted");
+            options.edit().remove(snooze).apply();
+            expect(MutedKeywords.set(context, "verification CODE\nAnother phrase") &&
+                MutedKeywords.silences(context, body) && !MutedKeywords.silences(context, "Hello"),
+                "Keyword matching did not respect phrase or case");
+            SmsNotifications.post(context, sender, body, date);
+            expect(java.util.Arrays.stream(context.getSystemService(NotificationManager.class).getActiveNotifications())
+                .noneMatch(notification -> sender.equals(notification.getTag())), "Keyword-muted notification posted");
             exerciseNotificationProfile();
             prefs.edit().putInt("iconOverride", ShrineScene.LAUNCHER_ICON + 2).apply();
             Notification manga = SmsNotifications.build(context, sender, body, date);
@@ -1855,13 +1888,17 @@ public final class PixelQaInstrumentation extends Instrumentation {
                 JSONObject message = thread.optJSONArray("messages").optJSONObject(0);
                 invoke("setStarred", new Class<?>[]{JSONObject.class, JSONObject.class, boolean.class}, thread, message, true);
                 expect(message.optBoolean("starred"), "Message did not star");
+                expect(LocalEncryption.isEncrypted(prefs.getString("conversations", "")) &&
+                    LocalEncryption.isEncrypted(prefs.getString("deviceSmsState", "")),
+                    "Conversation data was stored in plaintext");
                 invoke("setStarred", new Class<?>[]{JSONObject.class, JSONObject.class, boolean.class}, thread, message, false);
                 expect(!message.optBoolean("starred"), "Message did not unstar");
             });
             report.append("SMS export, duplicate-safe restore, mute, preview privacy, and message starring passed.\n");
         } finally {
             resolver.delete(provider, "address=? AND date=? AND body=?", new String[]{sender, Long.toString(date), body});
-            options.edit().remove(mute).remove(preview).apply();
+            options.edit().remove(mute).remove(preview).remove(snooze).apply();
+            prefs.edit().putString("mutedKeywords", previousKeywords).apply();
             SmsNotifications.cancel(context, sender);
             java.nio.file.Files.deleteIfExists(input.toPath());
             java.nio.file.Files.deleteIfExists(output.toPath());
