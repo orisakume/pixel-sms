@@ -365,12 +365,24 @@ public final class PixelQaInstrumentation extends Instrumentation {
             set(activity, "selectedChat", 0);
             render(0);
             expect((int) get(activity, "selectedChat") == -1, "Private sender opened without authentication");
+            set(activity, "unlockedPrivateSender", BlockedSenders.key(sender));
+            set(activity, "selectedChat", 0);
+            render(0);
+            var draft = (android.widget.EditText) ((View) get(activity, "root")).findViewById(android.R.id.edit);
+            expect(draft != null && !draft.isSaveEnabled(), "Private draft permits Android view state persistence");
+            var savedState = new Bundle();
+            invoke("onSaveInstanceState", new Class<?>[]{Bundle.class}, savedState);
+            expect(!savedState.containsKey("draft") && !savedState.containsKey("attachment"),
+                "Private draft or attachment persisted in activity state");
+            set(activity, "unlockedPrivateSender", null);
             PrivateSenders.set(context, sender, false);
             expect(!PrivateSenders.contains(context, sender), "Private sender could not be removed");
             report.append("Private conversation hidden from Inbox and People, and blocked from unauthenticated rendering.\n");
         } catch (org.json.JSONException invalid) {
             throw new AssertionError(invalid);
         } finally {
+            set(activity, "unlockedPrivateSender", null);
+            set(activity, "selectedChat", -1);
             PrivateSenders.set(context, sender, false);
             set(activity, "conversations", saved);
             render(tab);

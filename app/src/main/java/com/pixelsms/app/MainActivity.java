@@ -2494,6 +2494,7 @@ public final class MainActivity extends Activity {
         composer.setElevation(dp(6));
         EditText draft = glassInput("Write a message");
         draft.setId(android.R.id.edit);
+        draft.setSaveEnabled(!isPrivate(chat));
         draft.setText(draftText);
         watch(draft, value -> draftText = value);
         draft.setTextSize(15);
