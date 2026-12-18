@@ -17,13 +17,20 @@ final class MmsHistory {
                  boolean unread, boolean pendingDownload, JSONArray media) {}
 
     static List<Entry> read(ContentResolver resolver, java.util.function.BooleanSupplier cancelled) {
+        return read(resolver, cancelled, null, 4_000);
+    }
+
+    static List<Entry> read(ContentResolver resolver, java.util.function.BooleanSupplier cancelled,
+                            String thread, int limit) {
         var result = new ArrayList<Entry>();
+        String selection = "((msg_box=1 AND m_type IN (130,132)) OR (msg_box=2 AND m_type=128))";
+        if (thread != null) selection += " AND thread_id=?";
         try (var rows = resolver.query(Telephony.Mms.CONTENT_URI,
             new String[]{"_id", "thread_id", "date", "msg_box", "read", "sub", "sub_cs", "m_type"},
-            "(msg_box=1 AND m_type IN (130,132)) OR (msg_box=2 AND m_type=128)", null, "date DESC")) {
+            selection, thread == null ? null : new String[]{thread}, "date DESC")) {
             if (rows == null) return null;
             int count = 0;
-            while (count++ < 4_000 && rows.moveToNext()) {
+            while (count++ < limit && rows.moveToNext()) {
                 if (cancelled.getAsBoolean()) return null;
                 long id = rows.getLong(0);
                 boolean sent = rows.getInt(3) == 2;

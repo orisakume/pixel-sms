@@ -139,6 +139,7 @@ public final class PixelQaInstrumentation extends Instrumentation {
                 runChecked(this::exerciseConversationSearch);
                 runChecked(this::exerciseAppPermissions);
                 runChecked(this::exerciseSharedTabRendering);
+                runChecked(this::exerciseInboxStartupCache);
                 runChecked(this::exerciseUi);
                 if (testCarrierTrash) exerciseCarrierTrashProvider();
                 if (testMotionTiming) exerciseMotionTiming();
@@ -416,6 +417,30 @@ public final class PixelQaInstrumentation extends Instrumentation {
             expect(removed.text() == null, "Removed pack was still used");
         } finally {
             this.<Boolean>awaitTranslation(callback -> MessageTranslation.setPack("fr", initial.contains("fr"), callback));
+        }
+    }
+
+    private void exerciseInboxStartupCache() {
+        String cacheKey = "inboxStartupV1";
+        String previous = prefs.getString(cacheKey, null);
+        String sender = "+15550109441";
+        var row = new InboxStartupCache.Row("441", sender, "Cache fixture", "Encrypted preview fixture",
+            System.currentTimeMillis() - 10 * 86_400_000L, 2, true);
+        try {
+            InboxStartupCache.write(prefs, java.util.List.of(row));
+            String stored = prefs.getString(cacheKey, "");
+            expect(LocalEncryption.isEncrypted(stored) && !stored.contains(row.snippet()),
+                "Inbox cache was stored in plaintext");
+            expect(InboxStartupCache.read(prefs).equals(java.util.List.of(row)), "Older conversation cache row did not restore");
+            expect(PrivateSenders.set(context, sender, true), "Could not set cache private fixture");
+            expect(!(boolean) invoke("showCachedInboxRow", new Class<?>[]{InboxStartupCache.Row.class}, row),
+                "Private sender appeared in cached inbox");
+            prefs.edit().putString(cacheKey, stored.substring(0, 20)).apply();
+            expect(InboxStartupCache.read(prefs).isEmpty(), "Invalid encrypted cache was accepted");
+            report.append("Encrypted inbox cache restored an older row and excluded a sender moved to Private.\n");
+        } finally {
+            PrivateSenders.set(context, sender, false);
+            prefs.edit().putString(cacheKey, previous).apply();
         }
     }
 
@@ -1348,6 +1373,18 @@ public final class PixelQaInstrumentation extends Instrumentation {
             part.put("text", "Synthetic MMS attachment");
             android.net.Uri partUri = resolver.insert(android.net.Uri.parse("content://mms/" + mmsId + "/part"), part);
             expect(partUri != null && rowExists(partUri), "Could not create the emulator MMS part");
+            var from = new android.content.ContentValues();
+            from.put("address", address);
+            from.put("type", 137);
+            from.put("charset", 106);
+            expect(resolver.insert(android.net.Uri.parse("content://mms/" + mmsId + "/addr"), from) != null,
+                "Could not create the emulator MMS sender");
+            var scoped = (java.util.List<?>) invoke("readDeviceSms",
+                new Class<?>[]{int.class, java.util.concurrent.Future.class, boolean.class, String.class, int.class},
+                (int) get(activity, "smsGeneration"), null, false, key, 50);
+            expect(scoped.size() == 1 && ((JSONObject) scoped.get(0)).optString("threadKey").equals(key) &&
+                ((JSONObject) scoped.get(0)).optJSONArray("messages").length() == 2,
+                "On-demand loading did not return the selected SMS and MMS thread");
             new CarrierTrash.Purge(key, -mmsId, now, 0).delete(resolver);
             expect(!rowExists(mms) && !rowExists(partUri), "MMS purge left a message or attachment behind");
             report.append("Verified SMS and MMS provider deletion, attachment cleanup, and preservation of newer arrivals.\n");

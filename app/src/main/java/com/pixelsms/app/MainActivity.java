@@ -141,6 +141,11 @@ public final class MainActivity extends Activity {
     private InboxState inboxState = InboxState.LOADING;
     private boolean hasCarrierSnapshot;
     private boolean smsPreviewVisible;
+    private java.util.List<InboxStartupCache.Row> startupInbox = java.util.List.of();
+    private String pendingStartupThread;
+    private String loadingStartupThread;
+    private boolean firstInboxFrameReported;
+    private final Runnable saveStartupInbox = this::saveStartupInbox;
     private java.text.DateFormat carrierMessageTime;
     private LinearLayout threadList;
     private ScrollAnchor inboxReturnAnchor;
@@ -534,6 +539,8 @@ public final class MainActivity extends Activity {
         if (!canReadCarrierSms()) {
             if (observingSms) getContentResolver().unregisterContentObserver(smsChanges);
             observingSms = false;
+            startupInbox = java.util.List.of();
+            pendingStartupThread = null;
             return;
         }
         if (!observingSms) {
@@ -582,6 +589,7 @@ public final class MainActivity extends Activity {
             if (generation != smsGeneration) return;
             java.util.concurrent.Future<java.util.List<MmsHistory.Entry>> mms = null;
             java.util.List<JSONObject> updates;
+            android.os.Trace.beginSection("PixelSMS.refreshCarrierInbox");
             try {
                 if (!canReadCarrierSms()) throw new SecurityException("Default SMS access is required");
                 mms = mmsWorker.submit(() -> MmsHistory.read(getContentResolver(),
@@ -595,6 +603,7 @@ public final class MainActivity extends Activity {
                 updates = null;
             } finally {
                 if (mms != null && !mms.isDone()) mms.cancel(true);
+                android.os.Trace.endSection();
             }
             var result = updates;
             runOnUiThread(() -> {
@@ -612,12 +621,14 @@ public final class MainActivity extends Activity {
                 } else {
                     boolean firstLoad = !hasCarrierSnapshot;
                     hasCarrierSnapshot = true;
+                    startupInbox = java.util.List.of();
                     inboxState = result.isEmpty() ? InboxState.EMPTY : InboxState.LOADED;
                     mergeDeviceSms(result, firstLoad && !smsPreviewVisible);
                     smsPreviewVisible = false;
-                    if (firstLoad && threadList != null && threadList.isHardwareAccelerated()) {
-                        threadList.getViewTreeObserver().registerFrameCommitCallback(this::reportFullyDrawn);
-                    }
+                    openPendingStartupThread(true);
+                    reportFirstInboxFrame();
+                    contactHandler.removeCallbacks(saveStartupInbox);
+                    contactHandler.postDelayed(saveStartupInbox, 150);
                 }
                 if (reload) loadDeviceSms();
             });
@@ -627,17 +638,25 @@ public final class MainActivity extends Activity {
     private java.util.List<JSONObject> readDeviceSms(int generation,
             java.util.concurrent.Future<java.util.List<MmsHistory.Entry>> mmsRead, boolean previewSms)
             throws InterruptedException, java.util.concurrent.ExecutionException {
+        return readDeviceSms(generation, mmsRead, previewSms, null, 4_000);
+    }
+
+    private java.util.List<JSONObject> readDeviceSms(int generation,
+            java.util.concurrent.Future<java.util.List<MmsHistory.Entry>> mmsRead, boolean previewSms,
+            String onlyThread, int limit) throws InterruptedException, java.util.concurrent.ExecutionException {
         if (!canReadCarrierSms()) return null;
         var provider = android.provider.Telephony.Sms.CONTENT_URI;
         String[] fields = {"thread_id", "address", "body", "date", "type", "read", "_id"};
         var threads = new java.util.LinkedHashMap<String, JSONObject>();
         var grouped = new java.util.LinkedHashMap<String, java.util.List<JSONObject>>();
         var contactNames = new java.util.HashMap<String, String>();
-        try (android.database.Cursor cursor = getContentResolver().query(provider, fields, "type IN (1,2,4,5,6)",
-            null, "date DESC")) {
+        String selection = "type IN (1,2,4,5,6)";
+        if (onlyThread != null) selection += " AND thread_id=?";
+        try (android.database.Cursor cursor = getContentResolver().query(provider, fields, selection,
+            onlyThread == null ? null : new String[]{onlyThread}, "date DESC")) {
             if (cursor == null) return null;
             int rows = 0;
-            while (generation == smsGeneration && rows++ < 4_000 && cursor.moveToNext()) {
+            while (generation == smsGeneration && rows++ < limit && cursor.moveToNext()) {
                 String sender = cursor.getString(1);
                 if (sender == null || sender.trim().isEmpty()) continue;
                 String key = cursor.getString(0);
@@ -681,8 +700,10 @@ public final class MainActivity extends Activity {
         if (previewSms && !mmsRead.isDone() && !threads.isEmpty()) {
             postSmsPreview(generation, threads, grouped);
         }
-        var mmsEntries = mmsRead.get();
-        if (mmsEntries == null) return null;
+        var mmsEntries = mmsRead != null ? mmsRead.get() : MmsHistory.read(getContentResolver(),
+            () -> generation != smsGeneration || Thread.currentThread().isInterrupted(), onlyThread, limit);
+        if (mmsEntries == null && onlyThread == null) return null;
+        if (mmsEntries == null) mmsEntries = java.util.List.of();
         for (MmsHistory.Entry mms : mmsEntries) {
             String key = mms.thread() == null ? mms.address() : mms.thread();
             JSONObject chat = threads.get(key);
@@ -759,6 +780,8 @@ public final class MainActivity extends Activity {
         if (preview.isEmpty()) return;
         smsPreviewVisible = true;
         mergeDeviceSms(preview, true);
+        openPendingStartupThread(false);
+        reportFirstInboxFrame();
     }
 
     private String savedSmsName(String number) {
@@ -839,17 +862,26 @@ public final class MainActivity extends Activity {
             }
             JSONArray local = saved;
             StoredCarrierState stored = readProtectedCarrierState();
+            java.util.List<InboxStartupCache.Row> cached = java.util.List.of();
+            if (stored != null && canReadCarrierSms()) {
+                android.os.Trace.beginSection("PixelSMS.readInboxCache");
+                try { cached = InboxStartupCache.read(prefs); }
+                finally { android.os.Trace.endSection(); }
+            }
+            var initialInbox = cached;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 startupStoragePending = false;
                 localConversationStorageAvailable = local != null;
                 if (local != null) conversations = local;
                 applyProtectedCarrierState(stored);
+                if (canReadCarrierSms()) startupInbox = initialInbox;
                 if (!prefs.getBoolean("demoRemoved", false)) removeDemoMessages();
                 contactHandler.postDelayed(() -> {
                     if (!isDestroyed()) cleanUp(true);
                 }, 350);
                 refreshThreadList(false);
+                if (!startupInbox.isEmpty()) reportFirstInboxFrame();
                 if (tab == 3 && (!localConversationStorageAvailable || !carrierStateStorageAvailable)) render();
                 if (smsForeground) connectDeviceSms(false);
                 if (startupLaunchIntent != null) {
@@ -858,6 +890,34 @@ public final class MainActivity extends Activity {
                     handleLaunch(intent);
                 }
             });
+        });
+    }
+
+    private void reportFirstInboxFrame() {
+        if (firstInboxFrameReported || locked || tab != 0 || threadList == null ||
+            !threadList.isHardwareAccelerated() || threadList.getChildCount() == 0 ||
+            !(threadList.getChildAt(0).getTag() instanceof InboxRow)) return;
+        firstInboxFrameReported = true;
+        threadList.getViewTreeObserver().registerFrameCommitCallback(this::reportFullyDrawn);
+    }
+
+    private void saveStartupInbox() {
+        if (isDestroyed() || !hasCarrierSnapshot || !canReadCarrierSms() || smsWorker.isShutdown()) return;
+        var rows = new java.util.ArrayList<InboxStartupCache.Row>();
+        for (int index : orderedThreads()) {
+            JSONObject chat = conversations.optJSONObject(index);
+            if (!deviceChat(chat) || hiddenFromInbox(chat)) continue;
+            String sender = senderOf(chat);
+            String snippet = preview(chat);
+            if (snippet.length() > 220) snippet = snippet.substring(0, 220);
+            rows.add(new InboxStartupCache.Row(chat.optString("threadKey"), sender, senderDisplayName(chat),
+                snippet, chat.optLong("activity"), chat.optInt("unread"), !sender.equals(chat.optString("name"))));
+            if (rows.size() == InboxStartupCache.MAX_ROWS) break;
+        }
+        smsWorker.execute(() -> {
+            if (!canReadCarrierSms()) return;
+            rows.removeIf(row -> PrivateSenders.contains(this, row.sender()));
+            InboxStartupCache.write(prefs, rows);
         });
     }
 
@@ -1748,6 +1808,10 @@ public final class MainActivity extends Activity {
             rows.add(new InboxRow(index, deviceChat(chat) ? "carrier:" + chat.optString("threadKey") : chat, senderDisplayName(chat), snippet, inboxTimestamp(chat, timeFormat, dateFormat, zone, today), chat.optInt("unread"),
                 chat.optBoolean("pinned"), chat.optBoolean("favorite"), selectedThreads.contains(index)));
         }
+        if (!hasCarrierSnapshot && !startupInbox.isEmpty() && !people && !searching &&
+            !selectionActive() && filter == 0 && canReadCarrierSms()) {
+            addCachedInboxRows(rows, zone, today);
+        }
         boolean showPermission = !searching && !people && !canReadCarrierSms();
         String status = null;
         if (people && searching && rows.isEmpty() && !search.isEmpty()) {
@@ -1805,6 +1869,92 @@ public final class MainActivity extends Activity {
             list.addView(empty, new LinearLayout.LayoutParams(-1, -2));
         }
         return true;
+    }
+
+    private void addCachedInboxRows(java.util.List<InboxRow> rows, java.time.ZoneId zone, java.time.LocalDate today) {
+        var visible = new java.util.HashSet<Object>();
+        for (InboxRow row : rows) visible.add(row.stableKey());
+        var time = android.text.format.DateFormat.getTimeFormat(this);
+        var date = android.text.format.DateFormat.getDateFormat(this);
+        boolean contacts = checkSelfPermission(READ_CONTACTS) == PackageManager.PERMISSION_GRANTED;
+        for (InboxStartupCache.Row cached : startupInbox) {
+            String key = "carrier:" + cached.thread();
+            if (visible.contains(key) || !showCachedInboxRow(cached)) continue;
+            JSONObject flags = deviceState.optJSONObject(cached.thread());
+            rows.add(new InboxRow(-1, key, contacts ? cached.name() : cached.sender(), cached.snippet(),
+                formatInboxTimestamp(cached.date(), time, date, zone, today), cached.unread(),
+                flags != null && flags.optBoolean("pinned"), flags != null && flags.optBoolean("favorite"), false));
+        }
+    }
+
+    private boolean showCachedInboxRow(InboxStartupCache.Row row) {
+        if (!carrierStateStorageAvailable || PrivateSenders.contains(this, row.sender()) ||
+            BlockedSenders.contains(this, row.sender()) || BlockedSenders.matchesPrefix(this, row.sender()) ||
+            (!row.savedContact() && BlockedSenders.blocksUnknown(this, row.sender()))) return false;
+        JSONObject flags = deviceState.optJSONObject(row.thread());
+        return flags == null || (!flags.optBoolean("archived") && flags.optLong("deletedAt") == 0 &&
+            flags.optLong("purgeThrough") < row.date() && flags.optJSONObject("messages") == null);
+    }
+
+    private void openPendingStartupThread(boolean refreshFinished) {
+        if (pendingStartupThread == null) return;
+        if (tab != 0 || locked || searching || selectionActive() || selectedChat >= 0) {
+            pendingStartupThread = null;
+            return;
+        }
+        for (int i = 0; i < conversations.length(); i++) {
+            JSONObject chat = conversations.optJSONObject(i);
+            if (deviceChat(chat) && pendingStartupThread.equals("carrier:" + chat.optString("threadKey")) &&
+                !hiddenFromInbox(chat)) {
+                pendingStartupThread = null;
+                openChat(i);
+                return;
+            }
+        }
+        if (refreshFinished && !pendingStartupThread.equals(loadingStartupThread)) {
+            pendingStartupThread = null;
+            toast("Conversation is no longer in the inbox");
+        }
+    }
+
+    private void loadCachedThread(String key) {
+        if (key.equals(loadingStartupThread)) return;
+        String thread = key.substring("carrier:".length());
+        if (!thread.matches("[0-9]+") || contactWorker.isShutdown()) return;
+        loadingStartupThread = key;
+        int generation = smsGeneration;
+        contactWorker.execute(() -> {
+            java.util.List<JSONObject> result;
+            try {
+                result = readDeviceSms(generation, null, false, thread, 50);
+            } catch (InterruptedException cancelled) {
+                Thread.currentThread().interrupt();
+                result = null;
+            } catch (java.util.concurrent.ExecutionException | RuntimeException unavailable) {
+                result = null;
+            }
+            var loaded = result;
+            runOnUiThread(() -> {
+                if (!key.equals(loadingStartupThread)) return;
+                loadingStartupThread = null;
+                if (isDestroyed() || generation != smsGeneration || !key.equals(pendingStartupThread) ||
+                    tab != 0 || locked || searching || selectedChat >= 0 || !canReadCarrierSms()) return;
+                openPendingStartupThread(false);
+                if (!key.equals(pendingStartupThread)) return;
+                if (loaded != null && !loaded.isEmpty()) {
+                    JSONObject chat = loaded.get(0);
+                    applyDeviceFlags(chat);
+                    if (!hiddenFromInbox(chat)) {
+                        int index = conversations.length();
+                        conversations.put(chat);
+                        pendingStartupThread = null;
+                        openChat(index);
+                        return;
+                    }
+                }
+                openPendingStartupThread(hasCarrierSnapshot || inboxState == InboxState.ERROR);
+            });
+        });
     }
 
     private record ThreadListContent(java.util.List<InboxRow> rows, String status, boolean showPermission) {}
@@ -1873,7 +2023,8 @@ public final class MainActivity extends Activity {
         line.setTag(item);
         line.setPadding(dp(5), dp(6), dp(5), dp(6));
         if (item.selected()) line.setBackground(glass(17, false));
-        line.addView(item.selected() ? selectionBadge() : avatar(name, index), new LinearLayout.LayoutParams(dp(47), dp(47)));
+        int avatarIndex = index >= 0 ? index : Math.floorMod(item.stableKey().hashCode(), 100);
+        line.addView(item.selected() ? selectionBadge() : avatar(name, avatarIndex), new LinearLayout.LayoutParams(dp(47), dp(47)));
         LinearLayout content = column();
         content.setPadding(dp(13), 0, dp(10), 0);
         TextView title = label((item.pinned() ? "◆  " : item.favorite() ? "★  " : "")
@@ -1882,7 +2033,7 @@ public final class MainActivity extends Activity {
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout senderLine = row();
         senderLine.addView(title, new LinearLayout.LayoutParams(-2, -2, 1));
-        if (!selectionActive()) addPixelIdentity(senderLine, conversations.optJSONObject(index));
+        if (!selectionActive() && index >= 0) addPixelIdentity(senderLine, conversations.optJSONObject(index));
         content.addView(senderLine, new LinearLayout.LayoutParams(-2, -2));
         TextView subtitle = label(item.snippet(), 14, muted, false);
         subtitle.setSingleLine();
@@ -1911,10 +2062,18 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(-1, dp(63));
         list.addView(line, placement);
         click(line, () -> {
-            if (!selectionActive()) openChat(index);
+            if (index < 0) {
+                pendingStartupThread = (String) item.stableKey();
+                openPendingStartupThread(hasCarrierSnapshot);
+                if (pendingStartupThread != null) {
+                    toast("Loading conversation…");
+                    loadCachedThread(pendingStartupThread);
+                    if (!smsLoading) loadDeviceSms();
+                }
+            } else if (!selectionActive()) openChat(index);
             else selectThread(index);
         });
-        if (tab == 0 || tab == 1) line.setOnLongClickListener(view -> {
+        if (index >= 0 && (tab == 0 || tab == 1)) line.setOnLongClickListener(view -> {
             selectThread(index);
             return true;
         });
@@ -1935,6 +2094,12 @@ public final class MainActivity extends Activity {
                                   java.time.ZoneId zone, java.time.LocalDate today) {
         long stamp = chat.optLong("activity");
         if (stamp <= 0 || chat.optJSONArray("messages").length() == 0) return "";
+        return formatInboxTimestamp(stamp, timeFormat, dateFormat, zone, today);
+    }
+
+    private String formatInboxTimestamp(long stamp, java.text.DateFormat timeFormat, java.text.DateFormat dateFormat,
+                                        java.time.ZoneId zone, java.time.LocalDate today) {
+        if (stamp <= 0) return "";
         java.util.Date date = new java.util.Date(stamp);
         java.time.LocalDate day = java.time.Instant.ofEpochMilli(stamp).atZone(zone).toLocalDate();
         return (day.equals(today) ? timeFormat : dateFormat).format(date);
@@ -2140,6 +2305,7 @@ public final class MainActivity extends Activity {
 
     private void navigate(int destination) {
         if (tab == destination) return;
+        pendingStartupThread = null;
         boolean reuseTabs = tabContentHost != null && !locked && selectedChat < 0 && !searching && !selectionActive();
         hideKeyboard();
         selectedThreads.clear();
@@ -2218,6 +2384,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         cancelRecipientSearch();
+        contactHandler.removeCallbacks(saveStartupInbox);
         contactWorker.shutdownNow();
         mmsWorker.shutdownNow();
         smsWorker.shutdownNow();
