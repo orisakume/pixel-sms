@@ -32,6 +32,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 import java.io.File;
 import java.io.InputStream;
@@ -83,7 +84,10 @@ public final class MainActivity extends Activity {
     private static final String[] SYMBOLS = {"chat", "people", "grid", "settings"};
     private static final int PICK_WALLPAPER = 1, PICK_FONT = 2, PICK_THEME = 3, UNLOCK = 4, PICK_IMAGE = 5, PICK_CONTACT = 6, SIM_PERMISSION = 7;
     private static final int PICK_APP_WALLPAPER = 90;
+    private static final int EXPORT_SMS = 91, IMPORT_SMS = 92;
     private static final String APP_WALLPAPER = "app-wallpaper.webp";
+    private static final String APP_WALLPAPER_ENABLED = "appWallpaperEnabled";
+    private static final String WALLPAPER_ACCENT = "wallpaperAccent";
     private static final String DOCK_TRANSPARENCY = "dockTransparency";
     private static final int DEFAULT_DOCK_TRANSPARENCY = 36;
     private static final String DOCK_ANIMATIONS = "dockAnimations";
@@ -94,6 +98,8 @@ public final class MainActivity extends Activity {
     private View inboxDockContent;
     private GradientDrawable liveDockSurface;
     private View liveDockBlur;
+    private View dockSelectionPill;
+    private float dockGlideStart = Float.NaN;
     private android.graphics.Bitmap customAppWallpaper;
     private View idleAnimationPage;
     private final Runnable cacheIdleAnimationPage = () -> {
@@ -103,7 +109,7 @@ public final class MainActivity extends Activity {
             idle.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         }
     };
-    private int tab, previousTab = -1, selectedChat = -1, filter, scene, festival;
+    private int tab, selectedChat = -1, filter, scene, festival;
     private String unlockedPrivateSender;
     private boolean privateFolderShowing;
     private static final long DAY = 86_400_000L;
@@ -761,9 +767,11 @@ public final class MainActivity extends Activity {
             put(chat, "deletedAt", 0);
         }
         int unread = 0;
+        JSONObject stars = flags == null ? null : flags.optJSONObject("stars");
         for (int i = 0; i < messages.length(); i++) {
             JSONObject message = messages.optJSONObject(i);
             long id = message.optLong("smsId");
+            if (stars != null && stars.optBoolean(Long.toString(id))) put(message, "starred", true);
             if (removedMessages != null) {
                 long deletedAt = removedMessages.optLong(Long.toString(id));
                 if (deletedAt > 0) put(message, "deletedAt", deletedAt);
@@ -952,12 +960,9 @@ public final class MainActivity extends Activity {
             (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES);
         scene = FestivalReceiver.scene(prefs, java.time.LocalDate.now());
+        migrateDoomsdayAccent();
         festival = scene >= 3 && scene < SeasonalThemes.FIRST ? scene - 3 : -1;
-        accent = color(prefs.getString("accent", COLORS[prefs.getInt("palette", 0)]));
-        if (prefs.getBoolean("dynamic", false) && android.os.Build.VERSION.SDK_INT >= 31) {
-            accent = getColor(dark ? android.R.color.system_accent1_200 : android.R.color.system_accent1_700);
-        }
-        if (festival >= 0 || NewFestival.customArt(scene)) accent = color(NewFestival.customArt(scene) ? NewFestival.art(scene).accent() : THEME_ACCENTS[scene]);
+        accent = themeAccent(this, prefs, scene, dark);
         background = mode == 3 ? Color.BLACK : mix(dark ? color("#110D19") : color((NewFestival.customArt(scene) ? NewFestival.art(scene).paper() : LIGHT_PAPERS[scene])), accent, dark ? .10f : .055f);
         panel = mix(mode == 3 ? color("#101014") : background, accent, dark ? .16f : .11f);
         ink = color(dark ? "#FAF3FF" : (NewFestival.customArt(scene) ? NewFestival.art(scene).ink() : LIGHT_INKS[scene]));
@@ -995,6 +1000,10 @@ public final class MainActivity extends Activity {
     }
 
     private void render() {
+        float glideStart = dockGlideStart;
+        dockGlideStart = Float.NaN;
+        cancelDockGlide();
+        dockSelectionPill = null;
         indiaIdentity = PixelIdentity.availableInRegion(this);
         singaporeIdentity = PixelIdentity.availableInRegion(this, "SG");
         languageColumn = AppLanguage.column(prefs.getString(AppLanguage.KEY, ""));
@@ -1123,7 +1132,7 @@ public final class MainActivity extends Activity {
                 case 3 -> settings();
                 default -> throw new IllegalStateException();
             }
-            dock();
+            dock(glideStart);
             if (!searching && (christmasStage != null || motion() && tab == 0 && scene == FestivalCalendar.DIWALI)) {
                 idleAnimationPage = christmasStage == null ? page : christmasStage;
                 idleAnimationPage.postDelayed(cacheIdleAnimationPage, 350);
@@ -1319,6 +1328,7 @@ public final class MainActivity extends Activity {
             renderKeepingThreadScroll();
         });
         actionTile(content, "Archived", null, () -> openOrganizedInbox(false));
+        actionTile(content, "Starred messages", null, () -> replaceIdentitySheet(this::starredMessages));
         actionTile(content, "Spam & blocked", null, () -> openOrganizedInbox(true));
         actionTile(content, "Scheduled messages", null, () -> {
             glassDialog.dismiss();
@@ -1814,7 +1824,7 @@ public final class MainActivity extends Activity {
         return prefs.getBoolean(DOCK_ANIMATIONS, true) && motion();
     }
 
-    private void dock() {
+    private void dock(float glideStart) {
         if (searching && (tab == 0 || tab == 1)) return;
         FrameLayout dock = new FrameLayout(this);
         boolean floating = glassDockEnabled();
@@ -1842,8 +1852,10 @@ public final class MainActivity extends Activity {
 
         boolean shrineDock = scene == WorldThemes.JAPANESE_SHRINE;
         GradientDrawable lensShape = shrineDock ? gradient(color("#FFF0DF"), color("#ED9EAE"), 30) : glass(30, true);
+        lensShape.setCornerRadius(dp(30));
         if (shrineDock) lensShape.setStroke(dp(1), color("#FFF5E8"));
         View lens = new View(this);
+        dockSelectionPill = lens;
         lens.setBackground(lensShape);
         FrameLayout.LayoutParams lensSize = new FrameLayout.LayoutParams(0, dp(innerLane ? 50 : 54));
         lensSize.topMargin = dp(6);
@@ -1872,8 +1884,7 @@ public final class MainActivity extends Activity {
         }
 
         if (dockMotion()) addDockOrnaments(dock, innerLane);
-        int from = previousTab;
-        animateDockSelection(buttons, lens, lensSize, lensShape, from);
+        positionDockSelection(buttons, lens, lensSize, glideStart);
     }
 
     private void addDockOrnaments(FrameLayout dock, boolean innerLane) {
@@ -1918,33 +1929,34 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void animateDockSelection(LinearLayout buttons, View lens, FrameLayout.LayoutParams lensSize,
-                                      GradientDrawable lensShape, int from) {
-        int destination = tab;
-        previousTab = -1;
+    private void positionDockSelection(LinearLayout buttons, View lens, FrameLayout.LayoutParams lensSize,
+                                       float glideStart) {
+        View target = buttons.getChildAt(tab);
+        int inset = dp(2);
         buttons.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
-            View target = buttons.getChildAt(destination);
-            int width = target.getWidth() - dp(4);
+            int width = target.getWidth() - 2 * inset;
             if (width <= 0) return;
             if (lens.getLayoutParams().width != width) {
                 lensSize.width = width;
                 lens.setLayoutParams(lensSize);
             }
-            float end = target.getLeft() + dp(2);
-            if (from >= 0 && motion() && oldR == oldL) {
-                float start = buttons.getChildAt(from).getLeft() + dp(2);
-                ValueAnimator slide = ValueAnimator.ofFloat(0f, 1f);
-                slide.setDuration(340);
-                slide.setInterpolator(new android.view.animation.DecelerateInterpolator());
-                slide.addUpdateListener(frame -> {
-                    float progress = (float) frame.getAnimatedValue();
-                    lens.setTranslationX(start + (end - start) * progress);
-                    lens.setScaleX(1 + .14f * (float) Math.sin(Math.PI * progress));
-                    lensShape.setCornerRadius(dp(30 - 10 * (float) Math.sin(Math.PI * progress)));
-                });
-                slide.start();
-            } else lens.setTranslationX(end);
+            float end = target.getLeft() + inset;
+            cancelDockGlide();
+            if (!Float.isNaN(glideStart) && dockMotion() && oldR == oldL && glideStart != end) {
+                lens.setTranslationX(glideStart);
+                float tabsToTravel = Math.abs(end - glideStart) / target.getWidth();
+                long duration = Math.round(290 + 65 * Math.min(2f, Math.max(0f, tabsToTravel - 1f)));
+                lens.animate().translationX(end).setDuration(duration)
+                    .setInterpolator(new android.view.animation.PathInterpolator(.27f, .72f, .23f, 1f))
+                    .start();
+            } else {
+                lens.setTranslationX(end);
+            }
         });
+    }
+
+    private void cancelDockGlide() {
+        if (dockSelectionPill != null) dockSelectionPill.animate().cancel();
     }
 
     private void navigate(int destination) {
@@ -1952,7 +1964,9 @@ public final class MainActivity extends Activity {
         hideKeyboard();
         selectedThreads.clear();
         selecting = false;
-        previousTab = tab;
+        if (dockSelectionPill != null && dockSelectionPill.getWidth() > 0) {
+            dockGlideStart = dockSelectionPill.getTranslationX();
+        }
         tab = destination;
         render();
     }
@@ -2740,7 +2754,9 @@ public final class MainActivity extends Activity {
         String status = message.optString("sendStatus");
         if (!status.isEmpty()) stamp = status + " · " + stamp;
         if (festival >= 0) stamp = (NewFestival.includes(scene) ? NewFestival.art(scene).mark() : FESTIVAL_MARKS[festival]) + "  " + stamp;
-        TextView time = label(stamp, 10, outgoing ? color("#422A49") : muted, false);
+        String timestamp = stamp;
+        TextView time = label((message.optBoolean("starred") ? "★  " : "") + timestamp,
+            10, outgoing ? color("#422A49") : muted, false);
         time.setGravity(Gravity.RIGHT);
         bubble.addView(time);
         LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(-2, -2);
@@ -2750,27 +2766,90 @@ public final class MainActivity extends Activity {
         bubble.setOnLongClickListener(view -> {
             String otp = otp(message);
             String copy = otp.isEmpty() ? "Copy text" : "Copy OTP";
-            String[] actions = otp.isEmpty() ? new String[]{copy, "Delete message", "Translate with Google"}
-                : new String[]{copy, "Delete message", "Copy text", "Translate with Google"};
+            String star = message.optBoolean("starred") ? "Unstar message" : "Star message";
+            String[] actions = otp.isEmpty() ? new String[]{copy, star, "Delete message", "Translate with Google"}
+                : new String[]{copy, "Copy text", star, "Delete message", "Translate with Google"};
             menu("Message actions", actions, -1, choice -> {
-                if (choice == 0) copyText(otp.isEmpty() ? message.optString("body") : otp, !otp.isEmpty());
-                else if (choice == actions.length - 1) {
-                    glassDialog.dismiss();
-                    translateMessage(message.optString("body"));
-                }
-                else if (choice == 2) copyText(message.optString("body"), true);
-                else {
-                    JSONObject chat = conversations.optJSONObject(selectedChat);
-                    setMessageDeleted(chat, message, System.currentTimeMillis());
-                    chat.remove("preview");
-                    save();
-                    render();
+                switch (actions[choice]) {
+                    case "Copy OTP" -> copyText(otp, true);
+                    case "Copy text" -> copyText(message.optString("body"), !otp.isEmpty());
+                    case "Translate with Google" -> {
+                        glassDialog.dismiss();
+                        translateMessage(message.optString("body"));
+                    }
+                    case "Star message", "Unstar message" -> {
+                        JSONObject chat = conversations.optJSONObject(selectedChat);
+                        if (chat == null) return;
+                        setStarred(chat, message, !message.optBoolean("starred"));
+                        time.setText((message.optBoolean("starred") ? "★  " : "") + timestamp);
+                    }
+                    case "Delete message" -> {
+                        JSONObject chat = conversations.optJSONObject(selectedChat);
+                        if (chat == null) return;
+                        setMessageDeleted(chat, message, System.currentTimeMillis());
+                        chat.remove("preview");
+                        save();
+                        render();
+                    }
                 }
             });
             return true;
         });
         if (!tokens.isEmpty()) attachInlineTokenCopy(body, bubble, tokens, bubbleInk);
         return bubble;
+    }
+
+    private void setStarred(JSONObject chat, JSONObject message, boolean starred) {
+        put(message, "starred", starred);
+        if (!deviceChat(chat)) {
+            save();
+            return;
+        }
+        JSONObject flags = flagsFor(chat);
+        JSONObject stars = flags.optJSONObject("stars");
+        if (stars == null) {
+            stars = new JSONObject();
+            put(flags, "stars", stars);
+        }
+        String id = message.optString("smsId");
+        if (starred) put(stars, id, true);
+        else stars.remove(id);
+        persistDeviceFlags();
+    }
+
+    private void starredMessages() {
+        record Star(int thread, JSONObject message) {}
+        java.util.List<Star> starred = new java.util.ArrayList<>();
+        for (int index = 0; index < conversations.length(); index++) {
+            JSONObject chat = conversations.optJSONObject(index);
+            if (deleted(chat) || isPrivate(chat) || isBlocked(chat) || isSuspectedSpam(chat)) continue;
+            JSONArray messages = chat.optJSONArray("messages");
+            for (int i = 0; i < messages.length(); i++) {
+                JSONObject message = messages.optJSONObject(i);
+                if (message.optBoolean("starred") && !deleted(message)) starred.add(new Star(index, message));
+            }
+        }
+        starred.sort(java.util.Comparator.comparingLong((Star entry) -> entry.message().optLong("receivedAt")).reversed());
+        LinearLayout content = sheet("Starred messages");
+        if (starred.isEmpty()) section(content, "No starred messages");
+        for (Star entry : starred) {
+            JSONObject chat = conversations.optJSONObject(entry.thread());
+            JSONObject message = entry.message();
+            String body = message.optString("body");
+            String preview = body.isBlank() ? "Message" : body.length() > 140 ? body.substring(0, 140) + "…" : body;
+            actionTile(content, senderDisplayName(chat), preview, () -> {
+                glassDialog.dismiss();
+                openChat(entry.thread());
+                if (conversationScroll == null || conversationBubbles == null) return;
+                Object tag = message.has("smsId") ? Long.valueOf(message.optLong("smsId")) : message;
+                View target = conversationBubbles.findViewWithTag(tag);
+                if (target == null) return;
+                ScrollView scroll = conversationScroll;
+                pinConversationTail = false;
+                scroll.post(() -> scroll.scrollTo(0, Math.max(0, target.getTop() - dp(10))));
+            });
+        }
+        showSheet(content);
     }
 
     private void attachInlineTokenCopy(TextView body, View bubble,
@@ -3005,6 +3084,8 @@ public final class MainActivity extends Activity {
             back();
         });
         if (!sender.isBlank()) {
+            actionTile(content, "Conversation notifications", "Mute or change previews",
+                () -> replaceIdentitySheet(() -> conversationNotifications(sender)));
             boolean blocked = isBlocked(chat);
             actionTile(content, blocked ? "Unblock sender" : "Block sender", null, () -> {
                 glassDialog.dismiss();
@@ -4154,7 +4235,9 @@ public final class MainActivity extends Activity {
         LinearLayout content = scrollBody();
         ((ScrollView) content.getParent()).setId(android.R.id.list);
         activeThemePreview(content);
-        actionTile(content, "Custom app wallpaper", appWallpaper().isFile() ? "Photo in use" : "Choose a photo",
+        actionTile(content, "Custom app wallpaper", appWallpaper().isFile()
+            ? prefs.getBoolean(APP_WALLPAPER_ENABLED, true) ? "Photo in use" : "Saved photo"
+            : "Choose a photo",
             this::appWallpaperSettings);
         section(content, "Featured themes");
         cards(content, WALLPAPERS, 0, scene, this::applyTheme);
@@ -4202,9 +4285,12 @@ public final class MainActivity extends Activity {
         content.addView(options, new LinearLayout.LayoutParams(-1, -2));
         actionTile(options, "Colors", "Palettes and custom accent", this::themeColors);
         actionTile(options, "Material You", prefs.getBoolean("dynamic", false)
-            ? "Using your system wallpaper colors" : "Match your system wallpaper", () -> toggle("dynamic", false));
+            ? "Using your system wallpaper colors" : "Match your system wallpaper", () -> {
+                prefs.edit().remove(WALLPAPER_ACCENT).apply();
+                toggle("dynamic", false);
+            });
         actionTile(options, "Automatic Themes", "Festivals, seasons, region and motion", this::automaticThemes);
-        actionTile(options, "Community theme", "Import a theme file", () -> pick(PICK_THEME, "application/json"));
+        actionTile(options, "Community theme", "Import a theme pack or accent file", () -> pick(PICK_THEME, "*/*"));
     }
 
     private void sankranthiThemes() {
@@ -4237,7 +4323,8 @@ public final class MainActivity extends Activity {
                 choice.addView(name);
                 swatches.addView(choice, new LinearLayout.LayoutParams(0, dp(68), 1));
                 click(choice, () -> {
-                    prefs.edit().putInt("palette", value).remove("accent").putBoolean("dynamic", false).apply();
+                    prefs.edit().putInt("palette", value).remove("accent").remove(WALLPAPER_ACCENT)
+                        .putBoolean("dynamic", false).apply();
                     glassDialog.dismiss();
                     render();
                 });
@@ -4305,7 +4392,8 @@ public final class MainActivity extends Activity {
         FrameLayout preview = new FrameLayout(this);
         preview.setBackground(shape(panel, 24));
         preview.setClipToOutline(true);
-        if (!addAppWallpaper(preview)) {
+        boolean customWallpaper = addAppWallpaper(preview);
+        if (!customWallpaper) {
             Landscape liveArtwork = addLandscape(preview, scene, motion());
             if (scene == WorldThemes.JAPANESE_SHRINE) liveArtwork.enableShrinePreview();
         }
@@ -4321,7 +4409,7 @@ public final class MainActivity extends Activity {
             : festival >= 0 && scene >= NewFestival.NAVARATRI ? NewFestival.navaratriCaption(scene) : "Active theme";
         caption.addView(label(ui(captionText), 12, Color.WHITE, false));
         String label = scene < WALLPAPERS.length ? WALLPAPERS[scene] : festivalName(scene);
-        if (customAppWallpaper != null) label = "Custom wallpaper";
+        if (customWallpaper) label = "Custom wallpaper";
         caption.addView(label(ui(label), 23, Color.WHITE, true));
         preview.addView(caption, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         content.addView(preview, new LinearLayout.LayoutParams(-1, dp(144)));
@@ -4331,6 +4419,7 @@ public final class MainActivity extends Activity {
         ScrollView themeScroll = tab == 2 ? page.findViewById(android.R.id.list) : null;
         int scrollPosition = themeScroll == null ? 0 : themeScroll.getScrollY();
         SharedPreferences.Editor editor = prefs.edit().putInt("scene", style)
+            .putBoolean(APP_WALLPAPER_ENABLED, false)
             .putString("festivalOverrideDay", java.time.LocalDate.now().toString());
         if (style < 3) {
             editor.putInt("featuredScene", style).putString("accent", THEME_ACCENTS[style])
@@ -4390,6 +4479,73 @@ public final class MainActivity extends Activity {
         content.addView(cards);
     }
 
+    private void conversationNotifications(String sender) {
+        SharedPreferences options = SmsNotifications.conversationOptions(this);
+        String mutedKey = SmsNotifications.optionKey(sender, "muted");
+        String previewKey = SmsNotifications.optionKey(sender, "preview");
+        boolean muted = options.getBoolean(mutedKey, false);
+        LinearLayout content = sheet("Conversation notifications");
+        actionTile(content, muted ? "Unmute conversation" : "Mute conversation", null, () -> {
+            options.edit().putBoolean(mutedKey, !muted).apply();
+            if (!muted) SmsNotifications.cancel(this, sender);
+            replaceIdentitySheet(() -> conversationNotifications(sender));
+        });
+        String[] previews = SmsNotifications.PREVIEW_OPTIONS;
+        int preview = Math.max(0, Math.min(previews.length - 1, options.getInt(previewKey, 0)));
+        actionTile(content, "Notification previews", previews[preview], () ->
+            replaceIdentitySheet(() -> choose("Notification previews", previews, preview, selection -> {
+                options.edit().putInt(previewKey, selection).apply();
+                SmsNotifications.cancel(this, sender);
+            })));
+        showSheet(content);
+    }
+
+    private void smsBackup() {
+        LinearLayout content = sheet("SMS backup and restore");
+        section(content, "Backup files contain readable sent and received SMS, including private conversations.");
+        actionTile(content, "Export SMS", "Save a local JSON backup", () -> {
+            if (checkSelfPermission(android.Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) {
+                toast("Allow SMS access to export your message history");
+                return;
+            }
+            glassDialog.dismiss();
+            launchFilePicker(EXPORT_SMS, new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType("application/json")
+                .putExtra(Intent.EXTRA_TITLE, "Pixel-SMS-" + java.time.LocalDate.now() + ".json"));
+        });
+        actionTile(content, "Restore SMS", "Add missing SMS from a backup", () -> {
+            if (!NativeMms.isDefault(this)) {
+                toast("Set Pixel SMS as your default messaging app to restore SMS");
+                return;
+            }
+            glassDialog.dismiss();
+            pick(IMPORT_SMS, "application/json");
+        });
+        showSheet(content);
+    }
+
+    private void runSmsBackup(Uri file, boolean restore) {
+        toast(restore ? "Restoring SMS…" : "Exporting SMS…");
+        smsWorker.execute(() -> {
+            String status;
+            try {
+                if (restore && !NativeMms.isDefault(this)) throw new SecurityException("SMS role required");
+                int count = restore ? SmsBackup.restoreSms(getContentResolver(), file)
+                    : SmsBackup.exportSms(getContentResolver(), file);
+                status = (restore ? "SMS restored: " : "SMS exported: ") + count;
+            } catch (Exception error) {
+                status = restore ? "Restore could not finish. You can retry the same backup."
+                    : "Export could not finish. Create a new backup.";
+            }
+            String result = status;
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                toast(result);
+                if (restore) loadDeviceSms();
+            });
+        });
+    }
+
     private void settings() {
         heading("Settings", null);
         LinearLayout content = scrollBody();
@@ -4405,6 +4561,7 @@ public final class MainActivity extends Activity {
         actionTile(content, "App language", selectedAppLanguage(), this::appLanguage);
         actionTile(content, "Customization", "Dock glass, transparency and animations", this::customization);
         actionTile(content, "Scheduled SMS", "View or cancel scheduled texts", this::scheduledMessages);
+        actionTile(content, "SMS backup and restore", "Export or restore carrier texts", this::smsBackup);
         actionTile(content, "Recently deleted", "Restore within 30 days", this::recentlyDeleted);
         actionTile(content, "About Pixel SMS", "Pixel SMS for Android", this::about);
 
@@ -5187,7 +5344,7 @@ public final class MainActivity extends Activity {
         actionTile(content, "Apply color", "Use a six-digit hex color", () -> {
             String value = hex.getText().toString().trim();
             if (!validColor(value)) { hex.setError("Use a six-digit hex color"); return; }
-            prefs.edit().putString("accent", value).putBoolean("dynamic", false).apply();
+            prefs.edit().putString("accent", value).remove(WALLPAPER_ACCENT).putBoolean("dynamic", false).apply();
             glassDialog.dismiss();
             render();
         });
@@ -5201,6 +5358,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean addAppWallpaper(FrameLayout host) {
+        if (!prefs.getBoolean(APP_WALLPAPER_ENABLED, true)) return false;
         if (customAppWallpaper == null && appWallpaper().isFile()) {
             customAppWallpaper = android.graphics.BitmapFactory.decodeFile(appWallpaper().getPath());
         }
@@ -5221,15 +5379,14 @@ public final class MainActivity extends Activity {
             glassDialog.dismiss();
             pick(PICK_APP_WALLPAPER, "image/*");
         });
-        if (hasPhoto) actionTile(content, "Use theme wallpaper", null, () -> {
-            if (!appWallpaper().delete() && appWallpaper().isFile()) {
-                toast("Could not remove wallpaper");
-                return;
-            }
-            customAppWallpaper = null;
-            glassDialog.dismiss();
-            renderKeepingThreadScroll();
-        });
+        if (hasPhoto) {
+            boolean enabled = prefs.getBoolean(APP_WALLPAPER_ENABLED, true);
+            actionTile(content, enabled ? "Use theme wallpaper" : "Use saved photo", null, () -> {
+                prefs.edit().putBoolean(APP_WALLPAPER_ENABLED, !enabled).apply();
+                glassDialog.dismiss();
+                renderKeepingThreadScroll();
+            });
+        }
         showSheet(content);
     }
 
@@ -5260,6 +5417,10 @@ public final class MainActivity extends Activity {
 
     private void pick(int request, String mime) {
         Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime);
+        launchFilePicker(request, picker);
+    }
+
+    private void launchFilePicker(int request, Intent picker) {
         try {
             picking = true;
             startActivityForResult(picker, request);
@@ -5285,15 +5446,23 @@ public final class MainActivity extends Activity {
         picking = false;
         if (result != RESULT_OK || data == null || data.getData() == null || locked) return;
         if (request == PICK_CONTACT) { openPickedContact(data.getData()); return; }
+        if (request == EXPORT_SMS) {
+            runSmsBackup(data.getData(), false);
+            return;
+        }
+        if (request == IMPORT_SMS) {
+            new android.app.AlertDialog.Builder(this).setTitle("Restore SMS?")
+                .setMessage("Add missing messages to your phone's SMS history. Private conversation settings are not part of the backup.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Restore", (dialog, which) -> runSmsBackup(data.getData(), true)).show();
+            return;
+        }
         try (InputStream input = getContentResolver().openInputStream(data.getData())) {
-            int limit = request == PICK_THEME ? 16_384 : 12_000_000;
+            int limit = request == PICK_THEME ? 4_000_000 : 12_000_000;
             byte[] bytes = readFile(input, limit);
             if (bytes.length == 0 || bytes.length > limit) throw new IllegalArgumentException("Invalid file size");
             if (request == PICK_THEME) {
-                JSONObject theme = new JSONObject(new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
-                String value = theme.getString("accent");
-                if (!validColor(value)) throw new IllegalArgumentException("Invalid accent");
-                prefs.edit().putString("accent", value).putBoolean("dynamic", false).apply();
+                importTheme(bytes);
             } else if (request == PICK_FONT) {
                 File staged = new File(getFilesDir(), "font-import");
                 Files.write(staged.toPath(), bytes);
@@ -5305,6 +5474,7 @@ public final class MainActivity extends Activity {
                 } finally { staged.delete(); }
             } else if (request == PICK_APP_WALLPAPER) {
                 saveAppWallpaper(bytes);
+                prefs.edit().putBoolean(APP_WALLPAPER_ENABLED, true).remove(WALLPAPER_ACCENT).apply();
             } else if ((request == PICK_WALLPAPER || request == PICK_IMAGE) && selectedChat >= 0) {
                 android.graphics.BitmapFactory.Options options = new android.graphics.BitmapFactory.Options();
                 options.inJustDecodeBounds = true;
@@ -5325,7 +5495,35 @@ public final class MainActivity extends Activity {
         } catch (Exception error) { toast("Could not import this file"); }
     }
 
-    private static byte[] readFile(InputStream input, int limit) throws java.io.IOException {
+    private void importTheme(byte[] bytes) throws java.io.IOException, JSONException {
+        JSONObject theme = new JSONObject(new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
+        String accent = theme.getString("accent");
+        if (!validColor(accent)) throw new IllegalArgumentException("Invalid accent");
+        SharedPreferences.Editor appearance = prefs.edit();
+        if (theme.has("wallpaper")) {
+            byte[] wallpaper = android.util.Base64.decode(theme.getString("wallpaper"), android.util.Base64.DEFAULT);
+            saveAppWallpaper(wallpaper);
+            appearance.putInt("mode", 2).putInt("scene", 1).putInt("featuredScene", 1)
+                .putBoolean(APP_WALLPAPER_ENABLED, true)
+                .putString(WALLPAPER_ACCENT, accent)
+                .putBoolean("autoFestival", false).putBoolean("autoSeason", false)
+                .putBoolean("fullBackground", true);
+        } else {
+            appearance.putString("accent", accent).remove(WALLPAPER_ACCENT).putBoolean("dynamic", false);
+        }
+        appearance.apply();
+    }
+
+    private void migrateDoomsdayAccent() {
+        // The first Doomsday pack stored its known accent as a global preference.
+        if (!prefs.contains(WALLPAPER_ACCENT) && "#5DCF8A".equals(prefs.getString("accent", ""))
+            && appWallpaper().isFile()) {
+            prefs.edit().putString(WALLPAPER_ACCENT, "#5DCF8A")
+                .putString("accent", THEME_ACCENTS[FestivalReceiver.featuredScene(prefs)]).apply();
+        }
+    }
+
+    static byte[] readFile(InputStream input, int limit) throws java.io.IOException {
         try (java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream()) {
             byte[] buffer = new byte[8192];
             int count;
@@ -5775,6 +5973,23 @@ public final class MainActivity extends Activity {
 
     private int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
     static int color(String value) { return Color.parseColor(value); }
+
+    static int themeAccent(android.content.Context context, SharedPreferences prefs, int scene, boolean dark) {
+        String wallpaperAccent = prefs.getString(WALLPAPER_ACCENT, "");
+        if (prefs.getBoolean(APP_WALLPAPER_ENABLED, true) && validColor(wallpaperAccent)) {
+            return color(wallpaperAccent);
+        }
+        if (NewFestival.customArt(scene)) return color(NewFestival.art(scene).accent());
+        if (scene >= FestivalCalendar.DIWALI && scene <= FestivalCalendar.HALLOWEEN) return color(THEME_ACCENTS[scene]);
+        if (prefs.getBoolean("dynamic", false) && android.os.Build.VERSION.SDK_INT >= 31) {
+            return context.getColor(dark ? android.R.color.system_accent1_200 : android.R.color.system_accent1_700);
+        }
+        return color(prefs.getString("accent", COLORS[prefs.getInt("palette", 0)]));
+    }
+
+    static int launcherArtwork(int index) {
+        return index >= 0 && index < ICONS.length ? ICONS[index] : ICONS[0];
+    }
 
     private static int mix(int a, int b, float f) {
         return Color.rgb(Math.round(Color.red(a) * (1 - f) + Color.red(b) * f),

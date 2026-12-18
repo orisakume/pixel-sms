@@ -26,6 +26,15 @@ final class SmsNotifications {
     static final String ARRIVAL = "arrival";
     static final String OTP = "otp";
     private static final int ID = 1;
+    static final String[] PREVIEW_OPTIONS = {"Use Android setting", "Sender only", "Hide on lock screen"};
+
+    static SharedPreferences conversationOptions(Context context) {
+        return context.getSharedPreferences("conversation_notifications", Context.MODE_PRIVATE);
+    }
+
+    static String optionKey(String sender, String option) {
+        return option + ":" + BlockedSenders.key(sender);
+    }
 
     static void ensureChannel(Context context) {
         manager(context).createNotificationChannel(new NotificationChannel(CHANNEL, "Incoming messages",
@@ -49,34 +58,42 @@ final class SmsNotifications {
         String otp = OtpCodes.find(body);
         boolean locked = prefs.getBoolean("lock", false);
         int scene = FestivalReceiver.scene(prefs, LocalDate.now());
-        int color = switch (scene) {
-            case FestivalCalendar.DIWALI -> 0xffef9b4e;
-            case FestivalCalendar.CHRISTMAS -> 0xff68ccb5;
-            case FestivalCalendar.SANKRANTHI -> 0xff68bce8;
-            case FestivalCalendar.BHOGI -> 0xfff0a465;
-            case FestivalCalendar.KANUMA -> 0xffcd87cf;
-            case FestivalCalendar.HALLOWEEN -> 0xffe28d52;
-            default -> 0xffa16cdf;
-        };
+        int mode = prefs.getInt("mode", 2);
+        boolean dark = mode >= 2 || mode == 0 && (context.getResources().getConfiguration().uiMode &
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        int color = MainActivity.themeAccent(context, prefs, scene, dark);
+        int artwork = MainActivity.launcherArtwork(FestivalReceiver.icon(prefs, scene));
+        int smallIcon = artwork == R.drawable.logo_manga ? R.drawable.notification_manga : R.drawable.notification_message;
+        Icon largeIcon = Icon.createWithResource(context, artwork);
         String summary = locked ? "New message" : body;
         String displayName = locked ? "Pixel SMS" : contact == null ? sender : contact.name();
+        int preview = conversationOptions(context).getInt(optionKey(sender, "preview"), 0);
         Notification.Builder builder = new Notification.Builder(context, CHANNEL)
-            .setSmallIcon(R.drawable.notification_message)
+            .setSmallIcon(smallIcon)
+            .setLargeIcon(largeIcon)
             .setColor(color)
             .setContentTitle(displayName)
             .setContentText(summary)
             .setCategory(Notification.CATEGORY_MESSAGE)
-            .setVisibility(locked ? Notification.VISIBILITY_SECRET : Notification.VISIBILITY_PRIVATE)
+            .setVisibility(locked || preview == 2 ? Notification.VISIBILITY_SECRET : Notification.VISIBILITY_PRIVATE)
             .setWhen(arrival)
             .setAutoCancel(true)
             .setContentIntent(PendingIntent.getActivity(context, 0,
                 new Intent(context, MainActivity.class).setData(actionUri("open", sender)),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
         builder.setStyle(new Notification.BigTextStyle().bigText(summary));
-        if (!locked && contact != null && contact.photo() != null) {
-            builder.setLargeIcon(Icon.createWithBitmap(contact.photo()));
+        if (!locked && preview == 1) {
+            builder.setPublicVersion(new Notification.Builder(context, CHANNEL)
+                .setSmallIcon(smallIcon).setLargeIcon(largeIcon).setColor(color).setContentTitle(displayName)
+                .setContentText("New message").setVisibility(Notification.VISIBILITY_PUBLIC).build());
+            // Redact the main notification too when Android allows all lock-screen content.
+            builder.setContentText("New message").setStyle(new Notification.BigTextStyle().bigText("New message"));
         }
-        if (!locked && !otp.isEmpty()) {
+        if (!locked && contact != null && contact.photo() != null) {
+            builder.addPerson(new android.app.Person.Builder().setName(contact.name())
+                .setIcon(Icon.createWithBitmap(contact.photo())).build());
+        }
+        if (!locked && preview != 1 && !otp.isEmpty()) {
             Intent copy = new Intent(context, NotificationActionActivity.class).setData(actionUri("copy", sender))
                 .putExtra(OTP, otp).putExtra(ADDRESS, sender);
             builder.addAction(new Notification.Action.Builder(null, "Copy OTP", PendingIntent.getActivity(context, 0, copy,
@@ -131,6 +148,7 @@ final class SmsNotifications {
 
     static void post(Context context, String sender, String body, long arrival) {
         if (BlockedSenders.contains(context, sender) || PrivateSenders.contains(context, sender)) return;
+        if (conversationOptions(context).getBoolean(optionKey(sender, "muted"), false)) return;
         boolean locked = context.getSharedPreferences("pixel", Context.MODE_PRIVATE).getBoolean("lock", false);
         boolean candidate = SpamDetection.available(context, sender) && SpamDetection.matches(body);
         ContactProfile contact = !locked || candidate ? contactProfile(context, sender) : null;

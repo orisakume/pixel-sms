@@ -1,0 +1,99 @@
+package com.pixelsms.app;
+
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.net.Uri;
+import android.provider.Telephony.Sms;
+import android.util.JsonWriter;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.OutputStreamWriter;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+final class SmsBackup {
+    private static final String[] COLUMNS = {"address", "body", "date", "type", "read"};
+    private static final int MAX_BYTES = 64 * 1024 * 1024;
+    private static final String FORMAT = "pixel-sms-backup";
+
+    private record Message(String address, String body, long date, int type) {}
+    private record Entry(Message message, boolean read) {}
+
+    static int exportSms(ContentResolver resolver, Uri destination) throws IOException {
+        try (var rows = resolver.query(Sms.CONTENT_URI, COLUMNS, "type IN (1,2)", null, "_id ASC");
+             OutputStream stream = resolver.openOutputStream(destination, "wt")) {
+            if (rows == null || stream == null) throw new IOException("SMS or destination unavailable");
+            try (JsonWriter writer = new JsonWriter(new OutputStreamWriter(stream, StandardCharsets.UTF_8))) {
+                writer.beginObject().name("format").value(FORMAT).name("version").value(1).name("messages").beginArray();
+                int count = 0;
+                while (rows.moveToNext()) {
+                    String address = rows.getString(0);
+                    String body = rows.getString(1);
+                    if (address == null || address.isBlank() || body == null) continue;
+                    writer.beginObject().name("address").value(address).name("body").value(body)
+                        .name("date").value(rows.getLong(2)).name("type").value(rows.getInt(3))
+                        .name("read").value(rows.getInt(4) != 0).endObject();
+                    count++;
+                }
+                writer.endArray().endObject();
+                return count;
+            }
+        }
+    }
+
+    static synchronized int restoreSms(ContentResolver resolver, Uri source) throws IOException, org.json.JSONException {
+        List<Entry> entries = new ArrayList<>();
+        try (InputStream stream = resolver.openInputStream(source)) {
+            if (stream == null) throw new IOException("Backup unavailable");
+            byte[] bytes = MainActivity.readFile(stream, MAX_BYTES);
+            JSONObject backup = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
+            if (!FORMAT.equals(backup.getString("format")) || backup.getInt("version") != 1) {
+                throw new IOException("Unsupported backup format");
+            }
+            JSONArray messages = backup.getJSONArray("messages");
+            for (int i = 0; i < messages.length(); i++) {
+                JSONObject row = messages.getJSONObject(i);
+                Message message = new Message(row.getString("address"), row.getString("body"),
+                    row.getLong("date"), row.getInt("type"));
+                if (message.address().isBlank() || message.date() < 0 ||
+                    (message.type() != Sms.MESSAGE_TYPE_INBOX && message.type() != Sms.MESSAGE_TYPE_SENT)) {
+                    throw new IOException("Invalid SMS entry");
+                }
+                entries.add(new Entry(message, row.getBoolean("read")));
+            }
+        }
+        Map<Message, Integer> existing = new HashMap<>();
+        try (var rows = resolver.query(Sms.CONTENT_URI, COLUMNS, "type IN (1,2)", null, null)) {
+            if (rows == null) throw new IOException("SMS history unavailable");
+            while (rows.moveToNext()) {
+                Message key = new Message(rows.getString(0), rows.getString(1), rows.getLong(2), rows.getInt(3));
+                existing.merge(key, 1, Integer::sum);
+            }
+        }
+        int restored = 0;
+        for (Entry entry : entries) {
+            Message message = entry.message();
+            int copies = existing.getOrDefault(message, 0);
+            if (copies > 0) {
+                existing.put(message, copies - 1);
+                continue;
+            }
+            ContentValues values = new ContentValues();
+            values.put("address", message.address());
+            values.put("body", message.body());
+            values.put("date", message.date());
+            values.put("type", message.type());
+            values.put("read", entry.read() ? 1 : 0);
+            values.put("seen", 1);
+            if (resolver.insert(Sms.CONTENT_URI, values) == null) throw new IOException("SMS insert failed");
+            restored++;
+        }
+        return restored;
+    }
+}

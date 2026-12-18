@@ -45,6 +45,7 @@ public final class PixelQaInstrumentation extends Instrumentation {
     private boolean customizationOnly;
     private boolean lightThemesOnly;
     private boolean applyManga;
+    private boolean smsOrganization;
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
@@ -59,6 +60,7 @@ public final class PixelQaInstrumentation extends Instrumentation {
         customizationOnly = arguments != null && "true".equals(arguments.getString("customizationOnly"));
         lightThemesOnly = arguments != null && "true".equals(arguments.getString("lightThemesOnly"));
         applyManga = arguments != null && "true".equals(arguments.getString("applyManga"));
+        smsOrganization = arguments != null && "true".equals(arguments.getString("smsOrganization"));
         start();
     }
 
@@ -98,7 +100,8 @@ public final class PixelQaInstrumentation extends Instrumentation {
             activity = (MainActivity) startActivitySync(new Intent(context, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             waitForIdleSync();
-            if (motionOnly) exerciseMotionTiming();
+            if (smsOrganization) exerciseSmsOrganization();
+            else if (motionOnly) exerciseMotionTiming();
             else if (lightThemesOnly) runChecked(this::exerciseLightWallpapers);
             else if (customizationOnly) runChecked(() -> {
                 exerciseAppPermissions();
@@ -1528,13 +1531,36 @@ public final class PixelQaInstrumentation extends Instrumentation {
             render(2);
             clickLabel("Custom app wallpaper");
             clickDialogLabel("Use theme wallpaper");
-            expect(!saved.exists() && get(activity, "customAppWallpaper") == null, "Theme wallpaper was not restored");
-            report.append("Imported, reloaded, and removed a custom app wallpaper.\n");
+            expect(saved.isFile() && !prefs.getBoolean("appWallpaperEnabled", true),
+                "Theme wallpaper should hide the saved photo");
+            clickLabel("Custom app wallpaper");
+            clickDialogLabel("Use saved photo");
+            expect(prefs.getBoolean("appWallpaperEnabled", false), "Saved photo was not restored");
+            String encoded = android.util.Base64.encodeToString(java.nio.file.Files.readAllBytes(fixture.toPath()),
+                android.util.Base64.NO_WRAP);
+            String pack = "{\"accent\":\"#5DCF8A\",\"wallpaper\":\"" + encoded + "\"}";
+            invoke("importTheme", new Class<?>[]{byte[].class},
+                (Object) pack.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            expect(prefs.getBoolean("appWallpaperEnabled", false), "Community theme wallpaper was not enabled");
+            expect(MainActivity.themeAccent(context, prefs, 1, true) == MainActivity.color("#5DCF8A"),
+                "Community theme accent was not enabled");
+            invoke("applyTheme", new Class<?>[]{int.class}, WorldThemes.MANGA);
+            expect(MainActivity.themeAccent(context, prefs, WorldThemes.MANGA, true) == MainActivity.color("#828282"),
+                "Manga kept the community theme accent");
+            expect(MainActivity.themeAccent(context, prefs, 1, true) != MainActivity.color("#5DCF8A"),
+                "Community theme accent leaked into the app preference");
+            android.widget.FrameLayout preview = new android.widget.FrameLayout(activity);
+            expect(Boolean.FALSE.equals(invoke("addAppWallpaper", new Class<?>[]{android.widget.FrameLayout.class}, preview))
+                && saved.isFile(), "Manga must show its own wallpaper and keep the saved photo");
+            report.append("Verified custom photo controls and switching from a community wallpaper to Manga.\n");
         } finally {
             java.nio.file.Files.deleteIfExists(fixture.toPath());
             if (original == null) java.nio.file.Files.deleteIfExists(saved.toPath());
             else java.nio.file.Files.write(saved.toPath(), original);
             set(activity, "customAppWallpaper", null);
+            restorePreferenceKeys(new String[]{"appWallpaperEnabled", "wallpaperAccent", "accent", "dynamic", "mode", "scene",
+                "featuredScene", "autoFestival", "autoSeason", "fullBackground", "festivalOverrideDay"});
+            invoke("updateLauncherIcon", new Class<?>[0]);
             render(3);
         }
     }
@@ -1738,18 +1764,80 @@ public final class PixelQaInstrumentation extends Instrumentation {
         portrait.eraseColor(0xff9d71cc);
         var profile = new SmsNotifications.ContactProfile("Test contact", portrait);
         Notification notice = SmsNotifications.build(context, FIXTURE_SENDER, "Hello", System.currentTimeMillis(), profile);
+        int scene = FestivalReceiver.scene(prefs, LocalDate.now());
+        int artwork = MainActivity.launcherArtwork(FestivalReceiver.icon(prefs, scene));
         expect("Test contact".contentEquals(notice.extras.getCharSequence(Notification.EXTRA_TITLE)) &&
-            notice.getLargeIcon() != null, "Saved contact photo and name were missing");
+            notice.getLargeIcon().getResId() == artwork, "Notification name or theme artwork was missing");
         prefs.edit().putBoolean("lock", true).apply();
         try {
             Notification hidden = SmsNotifications.build(context, FIXTURE_SENDER, "Hello", System.currentTimeMillis(), profile);
             expect("Pixel SMS".contentEquals(hidden.extras.getCharSequence(Notification.EXTRA_TITLE)) &&
-                hidden.getLargeIcon() == null && !hidden.extras.containsKey(Notification.EXTRA_MESSAGES),
+                hidden.getLargeIcon().getResId() == artwork &&
+                !hidden.extras.containsKey(Notification.EXTRA_PEOPLE_LIST) && !hidden.extras.containsKey(Notification.EXTRA_MESSAGES),
                 "App lock exposed the saved contact");
         } finally {
             prefs.edit().putBoolean("lock", false).apply();
         }
         report.append("Notification contact name, photo and app-lock privacy.\n");
+    }
+
+    private void exerciseSmsOrganization() throws Exception {
+        expect("1".equals(emulatorFlag()), "Run backup tests on an emulator");
+        expect(NativeMms.isDefault(context), "Pixel SMS must be the emulator's default SMS app");
+        String sender = "+15550109373";
+        var options = SmsNotifications.conversationOptions(context);
+        String mute = SmsNotifications.optionKey(sender, "muted");
+        String preview = SmsNotifications.optionKey(sender, "preview");
+        var provider = android.provider.Telephony.Sms.CONTENT_URI;
+        var resolver = context.getContentResolver();
+        java.io.File input = java.io.File.createTempFile("restore-sms", ".json", context.getCacheDir());
+        java.io.File output = java.io.File.createTempFile("export-sms", ".json", context.getCacheDir());
+        String body = "Your verification code is 449163";
+        long date = System.currentTimeMillis();
+        try {
+            var row = new JSONObject().put("address", sender).put("body", body).put("date", date)
+                .put("type", 1).put("read", false);
+            var fixture = new JSONObject().put("format", "pixel-sms-backup").put("version", 1)
+                .put("messages", new JSONArray().put(row).put(row));
+            java.nio.file.Files.writeString(input.toPath(), fixture.toString());
+            expect(SmsBackup.restoreSms(resolver, android.net.Uri.fromFile(input)) == 2, "Restore lost a repeated SMS");
+            expect(SmsBackup.restoreSms(resolver, android.net.Uri.fromFile(input)) == 0, "Retry duplicated an SMS");
+            SmsBackup.exportSms(resolver, android.net.Uri.fromFile(output));
+            expect(java.nio.file.Files.readString(output.toPath()).contains(body), "Export omitted a restored SMS");
+
+            options.edit().putInt(preview, 1).apply();
+            Notification senderOnly = SmsNotifications.build(context, sender, body, date);
+            expect(!senderOnly.extras.getCharSequence(Notification.EXTRA_TEXT).toString().contains("449163")
+                && !hasAction(senderOnly, "Copy OTP"), "Sender-only notification leaked the body or OTP");
+            options.edit().putInt(preview, 2).apply();
+            expect(SmsNotifications.build(context, sender, body, date).visibility == Notification.VISIBILITY_SECRET,
+                "Hidden preview must use secret visibility");
+            options.edit().putBoolean(mute, true).apply();
+            SmsNotifications.post(context, sender, body, date);
+            expect(java.util.Arrays.stream(context.getSystemService(NotificationManager.class).getActiveNotifications())
+                .noneMatch(notification -> sender.equals(notification.getTag())), "Muted notification posted");
+            exerciseNotificationProfile();
+            prefs.edit().putInt("iconOverride", ShrineScene.LAUNCHER_ICON + 2).apply();
+            Notification manga = SmsNotifications.build(context, sender, body, date);
+            expect(manga.getLargeIcon().getResId() == R.drawable.logo_manga &&
+                manga.getSmallIcon().getResId() == R.drawable.notification_manga, "Selected Manga icons were ignored");
+
+            runChecked(() -> {
+                JSONObject thread = chat("Star fixture", "Saved text", "SMS", "", false);
+                JSONObject message = thread.optJSONArray("messages").optJSONObject(0);
+                invoke("setStarred", new Class<?>[]{JSONObject.class, JSONObject.class, boolean.class}, thread, message, true);
+                expect(message.optBoolean("starred"), "Message did not star");
+                invoke("setStarred", new Class<?>[]{JSONObject.class, JSONObject.class, boolean.class}, thread, message, false);
+                expect(!message.optBoolean("starred"), "Message did not unstar");
+            });
+            report.append("SMS export, duplicate-safe restore, mute, preview privacy, and message starring passed.\n");
+        } finally {
+            resolver.delete(provider, "address=? AND date=? AND body=?", new String[]{sender, Long.toString(date), body});
+            options.edit().remove(mute).remove(preview).apply();
+            SmsNotifications.cancel(context, sender);
+            java.nio.file.Files.deleteIfExists(input.toPath());
+            java.nio.file.Files.deleteIfExists(output.toPath());
+        }
     }
 
     private void exerciseNotifications() throws Exception {
