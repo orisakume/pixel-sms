@@ -84,7 +84,10 @@ public final class MainActivity extends Activity {
     private static final String[] SYMBOLS = {"chat", "people", "grid", "settings"};
     private static final int PICK_WALLPAPER = 1, PICK_FONT = 2, PICK_THEME = 3, UNLOCK = 4, PICK_IMAGE = 5, PICK_CONTACT = 6, SIM_PERMISSION = 7;
     private static final int PICK_APP_WALLPAPER = 90;
-    private static final int EXPORT_SMS = 91, IMPORT_SMS = 92;
+    private static final int EXPORT_SMS = 91, IMPORT_SMS = 92, EXPORT_ENCRYPTED_SMS = 93, IMPORT_ENCRYPTED_SMS = 94;
+    private static final String[] APP_LOCK_DELAYS = {"Immediately", "30 seconds", "1 minute", "5 minutes"};
+    private static final long[] APP_LOCK_DELAY_MS = {0, 30_000, 60_000, 300_000};
+    private long appBackgroundAt = -1;
     private static final String APP_WALLPAPER = "app-wallpaper.webp";
     private static final String APP_WALLPAPER_ENABLED = "appWallpaperEnabled";
     private static final String WALLPAPER_ACCENT = "wallpaperAccent";
@@ -327,6 +330,13 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
+        if (appBackgroundAt >= 0) {
+            long elapsed = android.os.SystemClock.elapsedRealtime() - appBackgroundAt;
+            appBackgroundAt = -1;
+            if (prefs.getBoolean("lock", false) && elapsed >= APP_LOCK_DELAY_MS[appLockDelay()]) {
+                lockAfterBackground();
+            }
+        }
         CarrierMaintenance.opened();
         smsForeground = true;
         String savedDeviceState = prefs.getString("deviceSmsState", "{}");
@@ -384,11 +394,20 @@ public final class MainActivity extends Activity {
             render();
         }
         if (prefs.getBoolean("lock", false) && !isChangingConfigurations() && !authenticating && !picking) {
-            if (glassDialog != null) glassDialog.dismiss();
-            locked = true;
-            automaticUnlockPromptShown = false;
-            render();
+            if (appLockDelay() == 0) lockAfterBackground();
+            else appBackgroundAt = android.os.SystemClock.elapsedRealtime();
         }
+    }
+
+    private int appLockDelay() {
+        return Math.max(0, Math.min(APP_LOCK_DELAYS.length - 1, prefs.getInt("appLockDelay", 0)));
+    }
+
+    private void lockAfterBackground() {
+        if (glassDialog != null) glassDialog.dismiss();
+        locked = true;
+        automaticUnlockPromptShown = false;
+        render();
     }
 
     private void removeDemoMessages() {
@@ -992,7 +1011,9 @@ public final class MainActivity extends Activity {
     }
 
     private void updateScreenPrivacy() {
-        if (prefs.getBoolean("lock", false) || prefs.getBoolean("secure", false) || unlockedPrivateSender != null) {
+        boolean hide = prefs.getBoolean("lock", false) || prefs.getBoolean("secure", false) || unlockedPrivateSender != null;
+        if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!hide);
+        if (hide) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         } else {
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -2892,8 +2913,7 @@ public final class MainActivity extends Activity {
                             }
                         }
                     }
-                } else if (event.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL ||
-                        event.getActionMasked() == android.view.MotionEvent.ACTION_UP) {
+                } else if (event.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL) {
                     pressed = null;
                 }
                 return false;
@@ -2905,10 +2925,35 @@ public final class MainActivity extends Activity {
                 return true;
             }
 
+            private void checkLink() {
+                if (pressed != null && !pressed.sensitive() &&
+                        android.util.Patterns.WEB_URL.matcher(pressed.value()).matches()) {
+                    showLinkSafety(pressed.value());
+                }
+                pressed = null;
+            }
         }
         TokenTouch touch = new TokenTouch();
         body.setOnTouchListener(touch);
+        body.setOnClickListener(view -> touch.checkLink());
         body.setOnLongClickListener(view -> touch.copyOrOpenMenu());
+    }
+
+    private void showLinkSafety(String value) {
+        LinkSafety.Result result = LinkSafety.inspect(value);
+        android.app.AlertDialog.Builder dialog = new android.app.AlertDialog.Builder(this)
+            .setTitle("Check link")
+            .setNeutralButton("Copy link", (ignored, button) -> copyText(value, false))
+            .setNegativeButton("Cancel", null);
+        if (result == null) {
+            dialog.setMessage("Pixel SMS could not verify the address format. Check the original message before using this link.");
+        } else {
+            String details = result.warnings().isEmpty() ? "Check that you recognize this domain before opening."
+                : android.text.TextUtils.join("\n\n", result.warnings());
+            dialog.setMessage(result.domain() + "\n\n" + details)
+                .setPositiveButton("Open in browser", (ignored, button) -> openTraiResource(result.destination().toASCIIString()));
+        }
+        dialog.show();
     }
 
     private void enter(View view, int distance, int duration) {
@@ -3721,7 +3766,7 @@ public final class MainActivity extends Activity {
                     ? new String[]{READ_SMS, android.Manifest.permission.SEND_SMS, android.Manifest.permission.RECEIVE_SMS}
                     : new String[0];
                 case 1 -> new String[]{READ_CONTACTS};
-                case 2 -> new String[]{android.Manifest.permission.READ_PHONE_STATE};
+                case 2 -> new String[0]; // Keep the onboarding step index compatible. SIM selection asks on demand.
                 default -> android.os.Build.VERSION.SDK_INT >= 33
                     ? new String[]{android.Manifest.permission.POST_NOTIFICATIONS} : new String[0];
             };
@@ -4502,7 +4547,17 @@ public final class MainActivity extends Activity {
 
     private void smsBackup() {
         LinearLayout content = sheet("SMS backup and restore");
-        section(content, "Backup files contain readable sent and received SMS, including private conversations.");
+        section(content, "Backups include sent and received SMS, including private conversations.");
+        actionTile(content, "Export encrypted SMS", "Protect a backup with a passphrase", () -> {
+            if (checkSelfPermission(android.Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) {
+                toast("Allow SMS access to export your message history");
+                return;
+            }
+            glassDialog.dismiss();
+            launchFilePicker(EXPORT_ENCRYPTED_SMS, new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream")
+                .putExtra(Intent.EXTRA_TITLE, "Pixel-SMS-" + java.time.LocalDate.now() + ".pxsms"));
+        });
         actionTile(content, "Export SMS", "Save a local JSON backup", () -> {
             if (checkSelfPermission(android.Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) {
                 toast("Allow SMS access to export your message history");
@@ -4512,6 +4567,14 @@ public final class MainActivity extends Activity {
             launchFilePicker(EXPORT_SMS, new Intent(Intent.ACTION_CREATE_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE).setType("application/json")
                 .putExtra(Intent.EXTRA_TITLE, "Pixel-SMS-" + java.time.LocalDate.now() + ".json"));
+        });
+        actionTile(content, "Restore encrypted SMS", "Open a passphrase-protected backup", () -> {
+            if (!NativeMms.isDefault(this)) {
+                toast("Set Pixel SMS as your default messaging app to restore SMS");
+                return;
+            }
+            glassDialog.dismiss();
+            pick(IMPORT_ENCRYPTED_SMS, "*/*");
         });
         actionTile(content, "Restore SMS", "Add missing SMS from a backup", () -> {
             if (!NativeMms.isDefault(this)) {
@@ -4524,18 +4587,67 @@ public final class MainActivity extends Activity {
         showSheet(content);
     }
 
-    private void runSmsBackup(Uri file, boolean restore) {
+    private void requestBackupPassphrase(Uri file, boolean restore) {
+        int inputType = android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD;
+        LinearLayout fields = new LinearLayout(this);
+        fields.setOrientation(LinearLayout.VERTICAL);
+        fields.setPadding(dp(24), 0, dp(24), 0);
+        android.widget.EditText password = new android.widget.EditText(this);
+        password.setInputType(inputType);
+        password.setHint("Backup passphrase");
+        password.setSaveEnabled(false);
+        fields.addView(password);
+        android.widget.EditText confirmation = new android.widget.EditText(this);
+        if (!restore) {
+            confirmation.setInputType(inputType);
+            confirmation.setHint("Confirm passphrase");
+            confirmation.setSaveEnabled(false);
+            fields.addView(confirmation);
+        }
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+            .setTitle(restore ? "Restore encrypted SMS" : "Protect your SMS backup")
+            .setMessage(restore ? "Enter the passphrase to add missing SMS to this phone."
+                : "Use at least 12 characters. Keep your passphrase somewhere safe. It cannot be recovered.")
+            .setView(fields).setNegativeButton("Cancel", null)
+            .setPositiveButton(restore ? "Restore" : "Export", null).create();
+        dialog.setOnDismissListener(ignored -> {
+            password.getText().clear();
+            confirmation.getText().clear();
+        });
+        dialog.show();
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            android.text.Editable value = password.getText();
+            if (value.length() < (restore ? 1 : 12)) {
+                password.setError(restore ? "Enter your passphrase" : "Use at least 12 characters");
+                return;
+            }
+            if (!restore && !android.text.TextUtils.equals(value, confirmation.getText())) {
+                confirmation.setError("Passphrases do not match");
+                return;
+            }
+            char[] passphrase = new char[value.length()];
+            value.getChars(0, value.length(), passphrase, 0);
+            dialog.dismiss();
+            runSmsBackup(file, restore, passphrase);
+        });
+    }
+
+    private void runSmsBackup(Uri file, boolean restore, char[] passphrase) {
         toast(restore ? "Restoring SMS…" : "Exporting SMS…");
         smsWorker.execute(() -> {
             String status;
             try {
                 if (restore && !NativeMms.isDefault(this)) throw new SecurityException("SMS role required");
-                int count = restore ? SmsBackup.restoreSms(getContentResolver(), file)
-                    : SmsBackup.exportSms(getContentResolver(), file);
+                int count = restore ? SmsBackup.restoreSms(getContentResolver(), file, passphrase)
+                    : SmsBackup.exportSms(getContentResolver(), file, passphrase);
                 status = (restore ? "SMS restored: " : "SMS exported: ") + count;
             } catch (Exception error) {
-                status = restore ? "Restore could not finish. You can retry the same backup."
+                status = restore ? (passphrase == null ? "Restore could not finish. Check the backup file."
+                    : "Restore could not finish. Check the passphrase and backup file.")
                     : "Export could not finish. Create a new backup.";
+            } finally {
+                if (passphrase != null) java.util.Arrays.fill(passphrase, (char) 0);
             }
             String result = status;
             runOnUiThread(() -> {
@@ -5026,6 +5138,7 @@ public final class MainActivity extends Activity {
         ((TextView) tile.getChildAt(tile.getChildCount() - 1)).setText(quickStatus(enabled));
     }
 
+    @android.annotation.SuppressLint("AppCompatCustomView") // This activity uses the platform theme.
     private android.widget.SeekBar dockTransparencySlider() {
         android.widget.SeekBar slider = new android.widget.SeekBar(this) {
             private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
@@ -5114,6 +5227,7 @@ public final class MainActivity extends Activity {
     }
 
     private void syncStartupNightMode(int mode) {
+        if (android.os.Build.VERSION.SDK_INT < 31) return;
         int nightMode = switch (mode) {
             case 0 -> android.app.UiModeManager.MODE_NIGHT_AUTO;
             case 1 -> android.app.UiModeManager.MODE_NIGHT_NO;
@@ -5273,6 +5387,11 @@ public final class MainActivity extends Activity {
         boolean enabled = prefs.getBoolean("lock", false);
         actionTile(content, "PIN, pattern or password", "Use your Android screen lock", () -> configureAppLock(false));
         actionTile(content, "Fingerprint", "Use enrolled biometrics or screen lock", () -> configureAppLock(true));
+        if (enabled) actionTile(content, "Lock after leaving the app", APP_LOCK_DELAYS[appLockDelay()], () ->
+            menu("Lock after leaving the app", APP_LOCK_DELAYS, appLockDelay(), choice -> {
+                prefs.edit().putInt("appLockDelay", choice).apply();
+                replaceIdentitySheet(this::appLockSettings);
+            }));
         if (enabled) actionTile(content, "Turn off app lock", null, () -> {
             prefs.edit().putBoolean("lock", false).apply();
             glassDialog.dismiss();
@@ -5446,15 +5565,19 @@ public final class MainActivity extends Activity {
         picking = false;
         if (result != RESULT_OK || data == null || data.getData() == null || locked) return;
         if (request == PICK_CONTACT) { openPickedContact(data.getData()); return; }
+        if (request == EXPORT_ENCRYPTED_SMS || request == IMPORT_ENCRYPTED_SMS) {
+            requestBackupPassphrase(data.getData(), request == IMPORT_ENCRYPTED_SMS);
+            return;
+        }
         if (request == EXPORT_SMS) {
-            runSmsBackup(data.getData(), false);
+            runSmsBackup(data.getData(), false, null);
             return;
         }
         if (request == IMPORT_SMS) {
             new android.app.AlertDialog.Builder(this).setTitle("Restore SMS?")
                 .setMessage("Add missing messages to your phone's SMS history. Private conversation settings are not part of the backup.")
                 .setNegativeButton("Cancel", null)
-                .setPositiveButton("Restore", (dialog, which) -> runSmsBackup(data.getData(), true)).show();
+                .setPositiveButton("Restore", (dialog, which) -> runSmsBackup(data.getData(), true, null)).show();
             return;
         }
         try (InputStream input = getContentResolver().openInputStream(data.getData())) {
@@ -5829,6 +5952,7 @@ public final class MainActivity extends Activity {
         return wrap;
     }
 
+    @android.annotation.SuppressLint("AppCompatCustomView") // This activity uses the platform theme.
     private ImageView artworkIcon(int resource) {
         float zoom;
         if (resource == R.drawable.people_diwali) zoom = 1.40f;

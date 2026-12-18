@@ -232,7 +232,7 @@ public final class PixelQaInstrumentation extends Instrumentation {
     private String emulatorFlag() throws java.io.IOException {
         try (var input = new android.os.ParcelFileDescriptor.AutoCloseInputStream(
                 getUiAutomation().executeShellCommand("getprop ro.kernel.qemu"))) {
-            return new String(input.readAllBytes(), StandardCharsets.UTF_8).trim();
+            return new String(MainActivity.readFile(input, 65_536), StandardCharsets.UTF_8).trim();
         }
     }
 
@@ -1046,6 +1046,15 @@ public final class PixelQaInstrumentation extends Instrumentation {
     }
 
     private void exerciseSpamDetection() {
+        expect(SpamDetection.matches("Urgent: update your KYC at https://example.com"), "KYC scam was missed");
+        expect(SpamDetection.matches("Your electricity service will be disconnected https://example.com"),
+            "Disconnection scam was missed");
+        expect(SpamDetection.matches("Your parcel is held. Details https://example.com"), "Parcel scam was missed");
+        expect(LinkSafety.inspect("https://example.com@fake.xyz/") == null, "Link allowed misleading user info");
+        var unsafe = LinkSafety.inspect("https://sbi-secure-login.xyz/file.apk");
+        expect(unsafe != null && unsafe.domain().equals("sbi-secure-login.xyz") && unsafe.warnings().size() == 3,
+            "Link checker missed the domain, impersonation or installer");
+        expect(LinkSafety.inspect("https://bit.ly/example").warnings().size() == 1, "Shortener warning missing");
         expect(!SpamDetection.reason("Download https://example.com/update.apk").isEmpty() &&
             !SpamDetection.matches("Download https://example.com/update.apk"), "Bare APK links should warn without filtering");
         expect(SpamDetection.matches("Part-time job: pay registration fee at https://example.com"),
@@ -1799,11 +1808,30 @@ public final class PixelQaInstrumentation extends Instrumentation {
                 .put("type", 1).put("read", false);
             var fixture = new JSONObject().put("format", "pixel-sms-backup").put("version", 1)
                 .put("messages", new JSONArray().put(row).put(row));
-            java.nio.file.Files.writeString(input.toPath(), fixture.toString());
+            java.nio.file.Files.write(input.toPath(), fixture.toString().getBytes(StandardCharsets.UTF_8));
             expect(SmsBackup.restoreSms(resolver, android.net.Uri.fromFile(input)) == 2, "Restore lost a repeated SMS");
             expect(SmsBackup.restoreSms(resolver, android.net.Uri.fromFile(input)) == 0, "Retry duplicated an SMS");
             SmsBackup.exportSms(resolver, android.net.Uri.fromFile(output));
-            expect(java.nio.file.Files.readString(output.toPath()).contains(body), "Export omitted a restored SMS");
+            expect(new String(java.nio.file.Files.readAllBytes(output.toPath()), StandardCharsets.UTF_8).contains(body),
+                "Export omitted a restored SMS");
+            var outputUri = android.net.Uri.fromFile(output);
+            char[] passphrase = "Synthetic backup test passphrase".toCharArray();
+            SmsBackup.exportSms(resolver, outputUri, passphrase);
+            byte[] encrypted = java.nio.file.Files.readAllBytes(output.toPath());
+            expect(BackupEncryption.isEncrypted(encrypted) &&
+                !new String(encrypted, java.nio.charset.StandardCharsets.ISO_8859_1).contains(body),
+                "Encrypted backup exposed an SMS");
+            expect(SmsBackup.restoreSms(resolver, outputUri, passphrase) == 0, "Encrypted restore duplicated an SMS");
+            try {
+                SmsBackup.restoreSms(resolver, outputUri, "Wrong backup passphrase".toCharArray());
+                throw new AssertionError("Wrong passphrase was accepted");
+            } catch (java.io.IOException expected) { }
+            encrypted[encrypted.length - 1] ^= 1;
+            java.nio.file.Files.write(output.toPath(), encrypted);
+            try {
+                SmsBackup.restoreSms(resolver, outputUri, passphrase);
+                throw new AssertionError("Tampered backup was accepted");
+            } catch (java.io.IOException expected) { }
 
             options.edit().putInt(preview, 1).apply();
             Notification senderOnly = SmsNotifications.build(context, sender, body, date);

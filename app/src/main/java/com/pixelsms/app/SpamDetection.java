@@ -15,6 +15,15 @@ final class SpamDetection {
     private static final Pattern APK = Pattern.compile("(?i)\\b(?:https?://|www\\.)[^\\s]+\\.apk(?=$|[?#\\s.,;)])");
     private static final Pattern JOB_OFFER = Pattern.compile("(?i)\\b(?:job offer|part.time job|earn daily|work from home)\\b");
     private static final Pattern UPFRONT_FEE = Pattern.compile("(?i)\\b(?:registration fee|deposit|upfront fee|activation fee|processing fee)\\b");
+    private static final Pattern KYC = Pattern.compile("(?i)\\b(?:update|verify|complete|renew)\\s+(?:your\\s+)?kyc\\b");
+    private static final Pattern ELECTRICITY = Pattern.compile(
+        "(?is)\\b(?:electricity|power)\\b.{0,100}\\b(?:disconnect\\w*|cut off)\\b");
+    private static final Pattern COURIER = Pattern.compile(
+        "(?is)\\b(?:courier|parcel|package|shipment)\\b.{0,100}\\b(?:held|detained|seized)\\b");
+    private static final Pattern LOTTERY = Pattern.compile(
+        "(?i)\\b(?:won (?:an? |the )?(?:lottery|prize)|claim (?:your |the )?(?:lottery|winnings))\\b");
+    private static final Pattern UPI = Pattern.compile(
+        "(?is)\\b(?:upi|collect request)\\b.{0,100}\\b(?:enter (?:your )?(?:upi )?pin|approve|accept)\\b");
     private static final Pattern RISK = Pattern.compile(
         "(?i)\\b(?:account (?:will be |has been )?(?:blocked|suspended|locked)|verify (?:your )?(?:bank|account|kyc)|"
             + "share (?:your )?(?:password|card details|pin)|claim (?:your |the )?(?:prize|reward|winnings)|"
@@ -37,15 +46,22 @@ final class SpamDetection {
     }
 
     static boolean matches(String body) {
-        return OtpCodes.find(body).isEmpty() && WEB_LINK.matcher(body).find() &&
-            ((PRESSURE.matcher(body).find() && (RISK.matcher(body).find() || APK.matcher(body).find())) ||
-                (JOB_OFFER.matcher(body).find() && UPFRONT_FEE.matcher(body).find()));
+        if (!OtpCodes.find(body).isEmpty()) return false;
+        String reason = reason(body);
+        return !reason.isEmpty() &&
+            (!APK.matcher(body).find() || PRESSURE.matcher(body).find());
     }
 
     static String reason(String body) {
         if (!WEB_LINK.matcher(body).find()) return "";
         if (APK.matcher(body).find()) return "Link to an Android installer";
+        if (!OtpCodes.find(body).isEmpty()) return "";
         if (JOB_OFFER.matcher(body).find() && UPFRONT_FEE.matcher(body).find()) return "Job offer asks for an upfront payment";
+        if (KYC.matcher(body).find() && PRESSURE.matcher(body).find()) return "Urgent KYC update link";
+        if (ELECTRICITY.matcher(body).find()) return "Disconnection notice contains a link";
+        if (COURIER.matcher(body).find()) return "Held parcel notice contains a link";
+        if (LOTTERY.matcher(body).find()) return "Lottery or prize claim link";
+        if (UPI.matcher(body).find()) return "UPI approval or PIN request contains a link";
         if (PRESSURE.matcher(body).find() && RISK.matcher(body).find()) return "Urgent request involving money or account access";
         return "";
     }

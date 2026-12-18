@@ -65,7 +65,9 @@ Search and New conversation can match names and numbers in the device address bo
 
 ## SMS backup, notifications, and starred messages
 
-- In **Settings → SMS backup and restore**, export sent and received carrier SMS to a readable JSON file. Restore adds missing messages and requires the default SMS role. The file contains SMS text, including private conversations. MMS attachments, drafts, and Pixel SMS preferences are outside this backup.
+- In **Settings → SMS backup and restore**, choose **Export encrypted SMS** to protect a backup with a passphrase, or **Export SMS** to save readable JSON. Encrypted backups use AES-256-GCM and PBKDF2-HMAC-SHA-256. Keep the passphrase to restore the file. Both formats contain sent and received SMS, including private conversations. Restore adds missing messages and requires the default SMS role. MMS attachments, drafts, and Pixel SMS preferences are outside this backup.
+- In **Settings → App lock**, choose when to lock after leaving the app. App lock and Screen privacy protect the app preview in Android Recents.
+- Tap a highlighted web address in a chat to see its domain and offline Pixel Shield warnings before opening it. Long-press to copy the address.
 - Open **Conversation options → Conversation notifications** to mute a sender, show the sender without the message text in alerts, or hide notifications from the lock screen.
 - Hold a message and choose **Star message**, then open **Inbox options → Starred messages** to find it again.
 

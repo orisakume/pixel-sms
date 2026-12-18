@@ -14,6 +14,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Arrays;
+import javax.crypto.Cipher;
+import javax.crypto.CipherOutputStream;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -26,10 +29,18 @@ final class SmsBackup {
     private record Entry(Message message, boolean read) {}
 
     static int exportSms(ContentResolver resolver, Uri destination) throws IOException {
+        return exportSms(resolver, destination, null);
+    }
+
+    static int exportSms(ContentResolver resolver, Uri destination, char[] passphrase) throws IOException {
+        byte[] header = passphrase == null ? null : BackupEncryption.newHeader();
+        Cipher cipher = passphrase == null ? null : cipher(Cipher.ENCRYPT_MODE, passphrase, header);
         try (var rows = resolver.query(Sms.CONTENT_URI, COLUMNS, "type IN (1,2)", null, "_id ASC");
              OutputStream stream = resolver.openOutputStream(destination, "wt")) {
             if (rows == null || stream == null) throw new IOException("SMS or destination unavailable");
-            try (JsonWriter writer = new JsonWriter(new OutputStreamWriter(stream, StandardCharsets.UTF_8))) {
+            if (header != null) stream.write(header);
+            OutputStream payload = cipher == null ? stream : new CipherOutputStream(stream, cipher);
+            try (JsonWriter writer = new JsonWriter(new OutputStreamWriter(payload, StandardCharsets.UTF_8))) {
                 writer.beginObject().name("format").value(FORMAT).name("version").value(1).name("messages").beginArray();
                 int count = 0;
                 while (rows.moveToNext()) {
@@ -48,11 +59,35 @@ final class SmsBackup {
     }
 
     static synchronized int restoreSms(ContentResolver resolver, Uri source) throws IOException, org.json.JSONException {
+        return restoreSms(resolver, source, null);
+    }
+
+    static synchronized int restoreSms(ContentResolver resolver, Uri source, char[] passphrase)
+            throws IOException, org.json.JSONException {
         List<Entry> entries = new ArrayList<>();
         try (InputStream stream = resolver.openInputStream(source)) {
             if (stream == null) throw new IOException("Backup unavailable");
-            byte[] bytes = MainActivity.readFile(stream, MAX_BYTES);
-            JSONObject backup = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
+            byte[] bytes = MainActivity.readFile(stream, MAX_BYTES + BackupEncryption.HEADER_BYTES + BackupEncryption.TAG_BYTES);
+            if (BackupEncryption.isEncrypted(bytes)) {
+                if (passphrase == null) throw new IOException("Passphrase required");
+                int offset = BackupEncryption.HEADER_BYTES;
+                if (bytes.length < offset + BackupEncryption.TAG_BYTES) throw new IOException("Truncated backup");
+                Cipher cipher = cipher(Cipher.DECRYPT_MODE, passphrase, Arrays.copyOf(bytes, offset));
+                try {
+                    bytes = cipher.doFinal(bytes, offset, bytes.length - offset);
+                } catch (java.security.GeneralSecurityException invalid) {
+                    throw new IOException("Wrong passphrase or damaged backup", invalid);
+                }
+            } else if (passphrase != null) {
+                throw new IOException("Expected an encrypted backup");
+            }
+            if (bytes.length > MAX_BYTES) throw new IOException("Backup exceeds size limit");
+            JSONObject backup;
+            try {
+                backup = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
+            } finally {
+                Arrays.fill(bytes, (byte) 0);
+            }
             if (!FORMAT.equals(backup.getString("format")) || backup.getInt("version") != 1) {
                 throw new IOException("Unsupported backup format");
             }
@@ -96,4 +131,12 @@ final class SmsBackup {
         }
         return restored;
     }
+    private static Cipher cipher(int mode, char[] passphrase, byte[] header) throws IOException {
+        try {
+            return BackupEncryption.cipher(mode, passphrase, header);
+        } catch (java.security.GeneralSecurityException unavailable) {
+            throw new IOException("Backup encryption unavailable", unavailable);
+        }
+    }
+
 }
