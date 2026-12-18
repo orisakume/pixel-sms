@@ -137,6 +137,7 @@ public final class PixelQaInstrumentation extends Instrumentation {
                 runChecked(this::exercisePixelIdentity);
                 runChecked(this::exercisePrivateVisibility);
                 runChecked(this::exerciseConversationSearch);
+                runChecked(this::exerciseConversationDates);
                 runChecked(this::exerciseAppPermissions);
                 runChecked(this::exerciseSharedTabRendering);
                 runChecked(this::exerciseInboxStartupCache);
@@ -491,6 +492,54 @@ public final class PixelQaInstrumentation extends Instrumentation {
             report.append("App permissions explains each access category and links to Android app settings.\n");
         } finally {
             ((android.app.Dialog) get(activity, "glassDialog")).dismiss();
+        }
+    }
+
+    private void exerciseConversationDates() {
+        Object previous = get(activity, "conversations");
+        try {
+            var zone = java.time.ZoneId.systemDefault();
+            var today = java.time.LocalDate.now(zone);
+            long yesterday = today.minusDays(1).atTime(12, 0).atZone(zone).toInstant().toEpochMilli();
+            long now = today.atTime(12, 0).atZone(zone).toInstant().toEpochMilli();
+            var empty = chat("Empty date fixture", "", "SMS", "Personal", false).put("messages", new JSONArray());
+            var dated = chat("Dated chat fixture", "Yesterday fixture", "SMS", "Personal", false);
+            JSONArray messages = dated.getJSONArray("messages");
+            messages.getJSONObject(0).put("receivedAt", yesterday);
+            messages.put(new JSONObject().put("body", "Today fixture").put("receivedAt", now));
+            messages.put(new JSONObject().put("body", "More today").put("receivedAt", now + 1000));
+            set(activity, "conversations", new JSONArray().put(empty).put(dated));
+            render(0);
+            expect(!hasLabel((View) get(activity, "root"), "Empty date fixture") &&
+                hasLabel((View) get(activity, "root"), "Dated chat fixture"), "Inbox displayed a conversation without messages");
+            set(activity, "selectedChat", 1);
+            render(0);
+            var bubbles = (android.widget.LinearLayout) get(activity, "conversationBubbles");
+            expect(hasLabel(bubbles, "Yesterday") && hasLabel(bubbles, "Today"), "Chat day separators were missing");
+            int todayDividers = 0;
+            for (int i = 0; i < bubbles.getChildCount(); i++) {
+                if (bubbles.getChildAt(i) instanceof TextView text && "Today".contentEquals(text.getText())) todayDividers++;
+            }
+            expect(todayDividers == 1, "Messages from the same day got duplicate separators");
+            var scroll = (android.widget.ScrollView) get(activity, "conversationScroll");
+            scroll.measure(View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(70, View.MeasureSpec.EXACTLY));
+            scroll.layout(0, 0, 360, 70);
+            var headers = (java.util.List<?>) get(activity, "conversationDayHeaders");
+            expect(headers.size() == 2, "Unexpected number of date headers");
+            scroll.scrollTo(0, ((View) headers.get(0)).getBottom() + 1);
+            var floating = new TextView(activity);
+            invoke("showConversationScrollDate", new Class<?>[]{android.widget.ScrollView.class, TextView.class, Runnable.class},
+                scroll, floating, (Runnable) () -> floating.setVisibility(View.INVISIBLE));
+            expect(floating.getVisibility() == View.VISIBLE && "Yesterday".contentEquals(floating.getText()),
+                "Scrolling below Yesterday did not show the current date");
+            report.append("Empty conversations stayed out of the inbox. Day separators and the scrolling date label passed.\n");
+        } catch (org.json.JSONException invalid) {
+            throw new AssertionError(invalid);
+        } finally {
+            set(activity, "conversations", previous);
+            set(activity, "selectedChat", -1);
+            render(0);
         }
     }
 

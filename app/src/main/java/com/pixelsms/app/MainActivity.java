@@ -172,6 +172,7 @@ public final class MainActivity extends Activity {
     private long pendingSmsRowId;
     private LinearLayout conversationBubbles;
     private ScrollView conversationScroll;
+    private final java.util.ArrayList<TextView> conversationDayHeaders = new java.util.ArrayList<>();
     private boolean pinConversationTail;
     private final SharedPreferences.OnSharedPreferenceChangeListener sendResultListener = this::updateSendResult;
 
@@ -1222,6 +1223,7 @@ public final class MainActivity extends Activity {
         if (idleAnimationPage != null) idleAnimationPage.removeCallbacks(cacheIdleAnimationPage);
         idleAnimationPage = null;
         conversationBubbles = null;
+        conversationDayHeaders.clear();
         translationRows.clear();
         conversationScroll = null;
         pinConversationTail = false;
@@ -1352,6 +1354,8 @@ public final class MainActivity extends Activity {
             idleAnimationPage.setLayerType(View.LAYER_TYPE_NONE, null);
             idleAnimationPage = null;
         }
+        page.animate().cancel();
+        page.setAlpha(1f);
         tabContentHost.removeView(page);
         for (View item : tabDockViews) root.removeView(item);
         tabDockViews.clear();
@@ -1607,7 +1611,8 @@ public final class MainActivity extends Activity {
     }
 
     private boolean hiddenFromInbox(JSONObject chat) {
-        return deleted(chat) || isPrivate(chat) || chat.optBoolean("archived") || isBlocked(chat) || isSuspectedSpam(chat);
+        return deleted(chat) || latestVisibleMessage(chat) == null || isPrivate(chat) ||
+            chat.optBoolean("archived") || isBlocked(chat) || isSuspectedSpam(chat);
     }
 
     private boolean isSuspectedSpam(JSONObject chat) {
@@ -2007,12 +2012,18 @@ public final class MainActivity extends Activity {
     }
 
     private String preview(JSONObject chat) {
+        JSONObject last = latestVisibleMessage(chat);
+        return last == null ? "No messages yet" : chat.optString("preview", last.optString("body", "Photo"));
+    }
+
+    private static JSONObject latestVisibleMessage(JSONObject chat) {
         JSONArray messages = chat.optJSONArray("messages");
+        if (messages == null) return null;
         for (int i = messages.length() - 1; i >= 0; i--) {
             JSONObject last = messages.optJSONObject(i);
-            if (!deleted(last)) return chat.optString("preview", last.optString("body", "Photo"));
+            if (last != null && !deleted(last)) return last;
         }
-        return "No messages yet";
+        return null;
     }
 
     private void chatRow(LinearLayout list, InboxRow item) {
@@ -2272,6 +2283,7 @@ public final class MainActivity extends Activity {
     private void positionDockSelection(LinearLayout buttons, View lens, FrameLayout.LayoutParams lensSize,
                                        float glideStart) {
         View target = buttons.getChildAt(tab);
+        View incomingPage = page;
         int inset = dp(2);
         int[] previous = {-1, -1};
         buttons.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
@@ -2289,7 +2301,10 @@ public final class MainActivity extends Activity {
             if (!Float.isNaN(glideStart) && dockMotion() && oldR == oldL && glideStart != end) {
                 lens.setTranslationX(glideStart);
                 float tabsToTravel = Math.abs(end - glideStart) / target.getWidth();
-                long duration = Math.max(65, Math.round(145 * tabsToTravel));
+                long duration = Math.max(55, Math.min(120, Math.round(40 * tabsToTravel)));
+                incomingPage.setAlpha(.82f);
+                incomingPage.animate().alpha(1f).setDuration(duration)
+                    .setInterpolator(new android.view.animation.LinearInterpolator()).start();
                 lens.animate().translationX(end).setDuration(duration)
                     .setInterpolator(new android.view.animation.LinearInterpolator())
                     .start();
@@ -2772,6 +2787,14 @@ public final class MainActivity extends Activity {
             return false;
         });
         canvas.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        TextView scrollDate = timestampLabel("", 12, !dark);
+        scrollDate.setVisibility(View.INVISIBLE);
+        scrollDate.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        FrameLayout.LayoutParams scrollDatePosition = new FrameLayout.LayoutParams(-2, -2,
+            Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        scrollDatePosition.topMargin = dp(8);
+        canvas.addView(scrollDate, scrollDatePosition);
+        Runnable hideScrollDate = () -> scrollDate.setVisibility(View.INVISIBLE);
         LinearLayout bubbles = column();
         bubbles.setGravity(Gravity.BOTTOM);
         bubbles.setPadding(dp(13), dp(18), dp(13), dp(12));
@@ -2779,7 +2802,12 @@ public final class MainActivity extends Activity {
         conversationScroll = scroll;
         conversationBubbles = bubbles;
         drawConversationMessages(chat);
-        scroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> translateVisible());
+        scroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
+            translateVisible();
+            if (y != oldY && !pinConversationTail) {
+                showConversationScrollDate(scroll, scrollDate, hideScrollDate);
+            }
+        });
         scroll.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) -> scroll.post(this::translateVisible));
         bubbles.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
             if (pinConversationTail) scrollConversationToEnd();
@@ -2931,6 +2959,7 @@ public final class MainActivity extends Activity {
         translationRows.clear();
         LinearLayout bubbles = conversationBubbles;
         bubbles.removeAllViews();
+        conversationDayHeaders.clear();
         JSONArray messages = chat.optJSONArray("messages");
         if (festival >= 0 && messages.length() > 0) {
             TextView date = label(festivalName(scene), 11, ink, true);
@@ -2942,12 +2971,60 @@ public final class MainActivity extends Activity {
             dateParams.bottomMargin = dp(9);
             bubbles.addView(date, dateParams);
         }
+        java.time.ZoneId zone = java.time.ZoneId.systemDefault();
+        java.time.LocalDate today = java.time.LocalDate.now(zone);
+        java.time.LocalDate previousDay = null;
         for (int i = 0; i < messages.length(); i++) {
             JSONObject item = messages.optJSONObject(i);
-            if (!deleted(item)) addBubble(bubbles, item);
+            if (deleted(item)) continue;
+            long received = item.optLong("receivedAt");
+            if (received > 0) {
+                var day = java.time.Instant.ofEpochMilli(received).atZone(zone).toLocalDate();
+                if (!day.equals(previousDay)) {
+                    addConversationDay(bubbles, day, today);
+                    previousDay = day;
+                }
+            }
+            addBubble(bubbles, item);
         }
         showPendingSms(chat);
         if (conversationScroll != null) conversationScroll.post(this::translateVisible);
+    }
+
+    private record ConversationDay(String label) {}
+
+    private void addConversationDay(LinearLayout bubbles, java.time.LocalDate day, java.time.LocalDate today) {
+        String text = day.equals(today) ? ui("Today") : day.equals(today.minusDays(1)) ? ui("Yesterday")
+            : day.format(java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM));
+        TextView date = timestampLabel(text, 12, !dark);
+        date.setTag(new ConversationDay(text));
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-2, -2);
+        size.gravity = Gravity.CENTER_HORIZONTAL;
+        size.topMargin = dp(12);
+        size.bottomMargin = dp(3);
+        bubbles.addView(date, size);
+        conversationDayHeaders.add(date);
+    }
+
+    private void showConversationScrollDate(ScrollView scroll, TextView date, Runnable hide) {
+        // Find the current group without walking every message during a fling.
+        int top = scroll.getScrollY();
+        int first = 0;
+        int end = conversationDayHeaders.size();
+        while (first < end) {
+            int middle = (first + end) / 2;
+            if (conversationDayHeaders.get(middle).getBottom() <= top) first = middle + 1;
+            else end = middle;
+        }
+        date.removeCallbacks(hide);
+        if (first == 0 || (first < conversationDayHeaders.size() &&
+            conversationDayHeaders.get(first).getTop() <= top + dp(20))) {
+            date.setVisibility(View.INVISIBLE);
+            return;
+        }
+        date.setText(conversationDayHeaders.get(first - 1).getText());
+        date.setVisibility(View.VISIBLE);
+        date.postDelayed(hide, 850);
     }
 
     private void showPendingSms(JSONObject chat) {
