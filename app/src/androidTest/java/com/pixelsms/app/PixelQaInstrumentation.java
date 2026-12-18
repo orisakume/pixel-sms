@@ -432,23 +432,15 @@ public final class PixelQaInstrumentation extends Instrumentation {
                 expect(get(activity, "sharedWallpaperArt") == wallpaper, "Tab switch replaced the wallpaper");
             }
             expect(get(activity, "page") == inbox, "Returning to Messages rebuilt the cached inbox");
-            boolean wasDark = (boolean) get(activity, "dark");
-            try {
-                for (boolean dark : new boolean[]{false, true}) {
-                    set(activity, "dark", dark);
-                    TextView date = (TextView) invoke("timestampLabel", new Class<?>[]{String.class, int.class}, "Today", 11);
-                    var paper = (android.graphics.drawable.GradientDrawable) date.getBackground();
-                    int background = paper.getColor().getDefaultColor();
-                    double fg = android.graphics.Color.luminance(date.getCurrentTextColor());
-                    double bg = android.graphics.Color.luminance(background);
-                    double contrast = (Math.max(fg, bg) + .05) / (Math.min(fg, bg) + .05);
-                    expect(android.graphics.Color.alpha(background) == 255 && contrast >= 4.5,
-                        "Date label contrast is too low");
-                }
-            } finally {
-                set(activity, "dark", wasDark);
+            for (boolean lightSurface : new boolean[]{false, true}) {
+                TextView date = (TextView) invoke("timestampLabel",
+                    new Class<?>[]{String.class, int.class, boolean.class}, "Today", 11, lightSurface);
+                int textColor = date.getCurrentTextColor();
+                expect(date.getBackground() == null && date.getShadowRadius() > 0 &&
+                    (lightSurface ? Color.luminance(textColor) < .05 : textColor == Color.WHITE),
+                    "Date should use readable text without a background");
             }
-            report.append("Tab switches retained the wallpaper, window and cached inbox. Date contrast passed in both palettes.\n");
+            report.append("Tab switches retained the wallpaper, window and cached inbox. Dates use plain text in both palettes.\n");
         } finally {
             render(initialTab);
         }

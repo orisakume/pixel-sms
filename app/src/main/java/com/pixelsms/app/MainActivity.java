@@ -1891,7 +1891,7 @@ public final class MainActivity extends Activity {
         line.addView(content, new LinearLayout.LayoutParams(0, -2, 1));
         LinearLayout end = column();
         end.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        TextView time = timestampLabel(item.time(), 11);
+        TextView time = timestampLabel(item.time(), 11, !dark);
         time.setSingleLine();
         if (dark) {
             title.setShadowLayer(dp(2), 0, dp(1), Color.BLACK);
@@ -2950,7 +2950,7 @@ public final class MainActivity extends Activity {
         if (!status.isEmpty()) stamp = status + " · " + stamp;
         if (festival >= 0) stamp = (NewFestival.includes(scene) ? NewFestival.art(scene).mark() : FESTIVAL_MARKS[festival]) + "  " + stamp;
         String timestamp = stamp;
-        TextView time = timestampLabel((message.optBoolean("starred") ? "★  " : "") + timestamp, 10);
+        TextView time = timestampLabel((message.optBoolean("starred") ? "★  " : "") + timestamp, 10, outgoing || !dark);
         time.setGravity(Gravity.RIGHT);
         bubble.addView(time);
         LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(-2, -2);
@@ -6353,12 +6353,9 @@ public final class MainActivity extends Activity {
         return field;
     }
 
-    private TextView timestampLabel(String value, int size) {
-        TextView time = label(value, size, dark ? color("#F4EFF8") : color("#28212E"), true);
-        if (!value.isBlank()) {
-            time.setBackground(shape(dark ? color("#251D30") : color("#F7F2FA"), 9));
-            time.setPadding(dp(5), dp(2), dp(5), dp(2));
-        }
+    private TextView timestampLabel(String value, int size, boolean lightSurface) {
+        TextView time = label(value, size, lightSurface ? color("#201926") : Color.WHITE, true);
+        time.setShadowLayer(dp(1.5f), 0, dp(.5f), lightSurface ? 0xb3ffffff : 0xe6000000);
         return time;
     }
 
