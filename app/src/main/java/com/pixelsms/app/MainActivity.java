@@ -6590,6 +6590,7 @@ public final class MainActivity extends Activity {
             ImageView image = new ImageView(this);
             image.setScaleType(ImageView.ScaleType.FIT_CENTER);
             image.setImageResource(tileArt);
+            if (!dark) image.setColorFilter(TileIcons.LIGHT_CONTRAST);
             art = image;
         } else if (artwork != 0) art = artworkIcon(artwork);
         else if ("shield".equals(icon)) art = new Glyph(this, icon, color(dark ? "#FF898C" : "#A7222F"));

@@ -1,6 +1,15 @@
 package com.pixelsms.app;
 
 final class TileIcons {
+    // Keep the individual hues while darkening the pale strokes for light surfaces.
+    static final android.graphics.ColorMatrixColorFilter LIGHT_CONTRAST =
+        new android.graphics.ColorMatrixColorFilter(new float[]{
+            .48f, 0, 0, 0, 0,
+            0, .48f, 0, 0, 0,
+            0, 0, .52f, 0, 0,
+            0, 0, 0, 1, 0
+        });
+
     private TileIcons() {}
 
     static int forTitle(String title) {
