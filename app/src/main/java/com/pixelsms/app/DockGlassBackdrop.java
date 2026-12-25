@@ -37,6 +37,10 @@ final class DockGlassBackdrop extends View {
         }
     }
 
+    boolean samples(View view) {
+        return content == view;
+    }
+
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         content.getViewTreeObserver().addOnScrollChangedListener(scrollChanged);

@@ -100,15 +100,17 @@ public final class MainActivity extends Activity {
     private LinearLayout page;
     private View inboxDockContent;
     private GradientDrawable liveDockSurface;
-    private View liveDockBlur;
-    private View dockSelectionPill;
+    private DockGlassBackdrop liveDockBlur;
+    private FrameLayout tabDock;
+    private LinearLayout dockButtons;
+    private DockPill dockSelectionPill;
     private ValueAnimator dockGlide;
     private ValueAnimator appearanceWipe;
-    private record DockPillBounds(float left, float width) {}
     private FrameLayout tabContentHost;
-    private final java.util.ArrayList<View> tabDockViews = new java.util.ArrayList<>();
     private final LinearLayout[] tabPages = new LinearLayout[4];
     private final LinearLayout[] tabThreadLists = new LinearLayout[2];
+    private final long[] tabInboxRevisions = new long[2];
+    private long inboxRevision;
     private final View[] tabDockContent = new View[2];
     private FrameLayout sharedWallpaperArt;
     private WallpaperStyle sharedWallpaperStyle;
@@ -425,7 +427,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onStop() {
-        cancelDockGlide();
+        if (dockGlide != null && dockButtons != null) positionDockSelection(false);
         cancelAppearanceWipe();
         releaseIdleAnimationLayer();
         CarrierMaintenance.closed();
@@ -519,6 +521,7 @@ public final class MainActivity extends Activity {
     }
 
     private void save() {
+        inboxRevision++;
         if (startupStoragePending || !localConversationStorageAvailable) return;
         JSONArray local = new JSONArray();
         for (int i = 0; i < conversations.length(); i++) {
@@ -1074,6 +1077,7 @@ public final class MainActivity extends Activity {
     }
 
     private void mergeDeviceSms(java.util.List<JSONObject> updates, boolean firstLoad) {
+        inboxRevision++;
         int selectionCount = selectedThreads.size();
         JSONObject opened = selectedChat >= 0 ? conversations.optJSONObject(selectedChat) : null;
         String openKey = deviceChat(opened) ? opened.optString("threadKey") : null;
@@ -1212,6 +1216,8 @@ public final class MainActivity extends Activity {
         cancelAppearanceWipe();
         cancelDockGlide();
         dockSelectionPill = null;
+        dockButtons = null;
+        tabDock = null;
         indiaIdentity = PixelIdentity.availableInRegion(this);
         singaporeIdentity = PixelIdentity.availableInRegion(this, "SG");
         languageColumn = AppLanguage.column(prefs.getString(AppLanguage.KEY, ""));
@@ -1242,7 +1248,6 @@ public final class MainActivity extends Activity {
         conversationScroll = null;
         pinConversationTail = false;
         tabContentHost = null;
-        tabDockViews.clear();
         java.util.Arrays.fill(tabPages, null);
         java.util.Arrays.fill(tabThreadLists, null);
         java.util.Arrays.fill(tabDockContent, null);
@@ -1336,7 +1341,7 @@ public final class MainActivity extends Activity {
             tabContentHost = contentHost;
             populateTabPage();
             if (!searching && !selectionActive()) rememberTabPage();
-            dock(null);
+            dock();
             if (!searching && (christmasStage != null ||
                 !classicTheme() && motion() && tab == 0 && scene == FestivalCalendar.DIWALI)) {
                 idleAnimationPage = christmasStage == null ? page : christmasStage;
@@ -1364,22 +1369,17 @@ public final class MainActivity extends Activity {
         if (tab < 2) {
             tabThreadLists[tab] = threadList;
             tabDockContent[tab] = inboxDockContent;
+            tabInboxRevisions[tab] = inboxRevision;
         }
     }
 
-    private void replaceTabPage(DockPillBounds glideStart) {
+    private void replaceTabPage() {
         cancelAppearanceWipe();
         releaseIdleAnimationLayer();
         page.animate().cancel();
         page.setAlpha(1f);
         tabContentHost.removeView(page);
-        for (View item : tabDockViews) root.removeView(item);
-        tabDockViews.clear();
-        cancelDockGlide();
-        dockSelectionPill = null;
         inboxDockContent = null;
-        liveDockSurface = null;
-        liveDockBlur = null;
         threadList = null;
         selectionCountLabel = null;
         page = tabPages[tab];
@@ -1393,9 +1393,12 @@ public final class MainActivity extends Activity {
         } else if (tab < 2) {
             threadList = tabThreadLists[tab];
             inboxDockContent = tabDockContent[tab];
-            refreshThreadList(false);
+            if (threadList != null && tabInboxRevisions[tab] != inboxRevision) {
+                populateThreads(threadList, tab == 1);
+                tabInboxRevisions[tab] = inboxRevision;
+            }
         }
-        dock(glideStart);
+        updateDockBackdrop();
         root.requestApplyInsets();
     }
 
@@ -1740,9 +1743,11 @@ public final class MainActivity extends Activity {
                             boolean pinned, boolean favorite, boolean selected) {}
 
     private void refreshThreadList(boolean firstLoad) {
+        inboxRevision++;
         if (threadList == null || locked || selectedChat >= 0) return;
         boolean people = tab == 1;
         boolean changed = populateThreads(threadList, people);
+        tabInboxRevisions[tab] = inboxRevision;
         if (firstLoad && changed && motion() && !searching &&
             threadList.getChildCount() > 0 && threadList.getChildAt(0).getTag() instanceof InboxRow) {
             threadList.setAlpha(.84f);
@@ -2198,44 +2203,39 @@ public final class MainActivity extends Activity {
         return !classicTheme() && dockMotion();
     }
 
-    private void dock(DockPillBounds glideStart) {
+    private void dock() {
         if (searching && (tab == 0 || tab == 1)) return;
         FrameLayout dock = new FrameLayout(this);
         boolean floating = glassDockEnabled();
-        boolean blur = floating && inboxDockContent != null && android.os.Build.VERSION.SDK_INT >= 31;
         liveDockSurface = floating ? translucentDock() : null;
-        if (!blur) dock.setBackground(floating ? liveDockSurface : glass(36, false));
+        if (!floating) dock.setBackground(glass(36, false));
         dock.setElevation(classicTheme() ? 0 : dp(9));
         boolean innerLane = festivalDockHasBottomLane();
         FrameLayout.LayoutParams dockParams = new FrameLayout.LayoutParams(contentWidth(560, 32), dp(dockHeight()),
             Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         dockParams.setMargins(dp(16), 0, dp(16), dp(9));
-        addTabDockView(dock, dockParams);
+        root.addView(dock, dockParams);
+        tabDock = dock;
         dock.setClipChildren(false);
-        if (blur) {
-            View backdrop = new DockGlassBackdrop(this, inboxDockContent);
-            backdrop.setBackground(shape(Color.TRANSPARENT, 34));
-            backdrop.setClipToOutline(true);
-            liveDockBlur = backdrop;
-            backdrop.setAlpha(dockBlurAlpha(dockTransparency()));
-            dock.addView(backdrop, new FrameLayout.LayoutParams(-1, -1));
+        if (floating) {
             View finish = new View(this);
             finish.setBackground(liveDockSurface);
             dock.addView(finish, new FrameLayout.LayoutParams(-1, -1));
+            updateDockBackdrop();
         }
 
         boolean shrineDock = !classicTheme() && scene == WorldThemes.JAPANESE_SHRINE;
         GradientDrawable lensShape = shrineDock ? gradient(color("#FFF0DF"), color("#ED9EAE"), 30) : glass(30, true);
         lensShape.setCornerRadius(dp(30));
         if (shrineDock) lensShape.setStroke(dp(1), color("#FFF5E8"));
-        View lens = new View(this);
+        DockPill lens = new DockPill(this, lensShape);
         dockSelectionPill = lens;
-        lens.setBackground(lensShape);
-        FrameLayout.LayoutParams lensSize = new FrameLayout.LayoutParams(0, dp(innerLane ? 50 : 54));
+        FrameLayout.LayoutParams lensSize = new FrameLayout.LayoutParams(-1, dp(innerLane ? 50 : 54));
         lensSize.topMargin = dp(6);
         dock.addView(lens, lensSize);
 
         LinearLayout buttons = row();
+        dockButtons = buttons;
         buttons.setPadding(dp(6), 0, dp(6), 0);
         dock.addView(buttons, new FrameLayout.LayoutParams(-1, innerLane ? dp(59) : -1));
         if (festivalDockMotion() && (scene == FestivalCalendar.DIWALI || scene == FestivalCalendar.CHRISTMAS)) {
@@ -2249,7 +2249,7 @@ public final class MainActivity extends Activity {
             item.setGravity(Gravity.CENTER);
             boolean trash = index == 2 && !themesEnabled();
             String title = trash ? "Bin" : TABS[index];
-            item.addView(decoratedGlyph(trash ? "trash" : SYMBOLS[index], tint),
+            item.addView(decoratedGlyph(dockSymbol(index), tint),
                 new LinearLayout.LayoutParams(dp(27), dp(27)));
             TextView tabLabel = label(ui(title), classicTheme() ? 12 : 10, tint, active);
             tabLabel.setGravity(Gravity.CENTER);
@@ -2261,19 +2261,34 @@ public final class MainActivity extends Activity {
         }
 
         if (festivalDockMotion()) addDockOrnaments(dock, innerLane);
-        positionDockSelection(buttons, lens, lensSize, glideStart);
+        buttons.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (r - l != oldR - oldL || lens.rightEdge <= lens.leftEdge) positionDockSelection(false);
+        });
     }
 
-    private void addTabDockView(View view, FrameLayout.LayoutParams params) {
-        tabDockViews.add(view);
-        root.addView(view, params);
+    private String dockSymbol(int index) {
+        return index == 2 && !themesEnabled() ? "trash" : SYMBOLS[index];
+    }
+
+    private void updateDockBackdrop() {
+        if (tabDock == null || liveDockSurface == null) return;
+        View content = android.os.Build.VERSION.SDK_INT >= 31 ? inboxDockContent : null;
+        if (liveDockBlur != null && liveDockBlur.samples(content)) return;
+        if (liveDockBlur != null) tabDock.removeView(liveDockBlur);
+        liveDockBlur = null;
+        if (content == null) return;
+        liveDockBlur = new DockGlassBackdrop(this, content);
+        liveDockBlur.setBackground(shape(Color.TRANSPARENT, 34));
+        liveDockBlur.setClipToOutline(true);
+        liveDockBlur.setAlpha(dockBlurAlpha(dockTransparency()));
+        tabDock.addView(liveDockBlur, 0, new FrameLayout.LayoutParams(-1, -1));
     }
 
     private void addDockOrnaments(FrameLayout dock, boolean innerLane) {
         if (scene == FestivalCalendar.CHRISTMAS) {
             View sleigh = new SeasonalDockBorder(this, true, true);
             sleigh.setElevation(dp(10));
-            addTabDockView(sleigh, new FrameLayout.LayoutParams(contentWidth(592, 0), dp(100),
+            root.addView(sleigh, new FrameLayout.LayoutParams(contentWidth(592, 0), dp(100),
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
         } else if (scene == FestivalCalendar.DIWALI) {
             dock.addView(new SeasonalDockBorder(this, false, true), new FrameLayout.LayoutParams(-1, -1));
@@ -2306,64 +2321,70 @@ public final class MainActivity extends Activity {
                 dock.addView(ornament, size);
             } else {
                 size.bottomMargin = dp(77);
-                addTabDockView(ornament, size);
+                root.addView(ornament, size);
             }
         }
     }
 
-    private void positionDockSelection(LinearLayout buttons, View lens, FrameLayout.LayoutParams lensSize,
-                                       DockPillBounds glideStart) {
-        View target = buttons.getChildAt(tab);
+    private void updateDockSelection(int previous) {
+        if (dockButtons == null) return;
+        for (int index : new int[]{previous, tab}) {
+            LinearLayout item = (LinearLayout) dockButtons.getChildAt(index);
+            boolean selected = index == tab;
+            int tint = selected ? color("#231127") : ink;
+            item.setSelected(selected);
+            item.removeViewAt(0);
+            item.addView(decoratedGlyph(dockSymbol(index), tint), 0,
+                new LinearLayout.LayoutParams(dp(27), dp(27)));
+            TextView title = (TextView) item.getChildAt(1);
+            title.setTextColor(tint);
+            title.setTypeface(face, selected ? Typeface.BOLD : Typeface.NORMAL);
+        }
+        positionDockSelection(true);
+    }
+
+    private void positionDockSelection(boolean animate) {
+        DockPill lens = dockSelectionPill;
+        View target = dockButtons.getChildAt(tab);
         int inset = dp(2);
-        int[] previous = {-1, -1};
-        buttons.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
-            int width = target.getWidth() - 2 * inset;
-            if (width <= 0) return;
-            int end = target.getLeft() + inset;
-            if (previous[0] == width && previous[1] == end) return;
-            previous[0] = width;
-            previous[1] = end;
-            if (lens.getLayoutParams().width != width) {
-                lensSize.width = width;
-                lens.setLayoutParams(lensSize);
-            }
-            cancelDockGlide();
-            lens.setPivotX(0);
-            lens.setTranslationX(end);
-            lens.setScaleX(1f);
-            if (glideStart != null && dockMotion() && oldR == oldL &&
-                (glideStart.left() != end || glideStart.width() != width)) {
-                boolean rightward = end >= glideStart.left();
-                lens.setTranslationX(glideStart.left());
-                lens.setScaleX(glideStart.width() / width);
-                dockGlide = ValueAnimator.ofFloat(0f, 1f);
-                dockGlide.setDuration(210);
-                dockGlide.setInterpolator(new android.view.animation.LinearInterpolator());
-                dockGlide.addUpdateListener(animation -> {
-                    float time = animation.getAnimatedFraction();
-                    float leading = dockEdgeProgress(time / .82f);
-                    float trailing = dockEdgeProgress((time - .18f) / .82f);
-                    float left = glideStart.left() + (end - glideStart.left()) * (rightward ? trailing : leading);
-                    float startRight = glideStart.left() + glideStart.width();
-                    float right = startRight + (end + width - startRight) * (rightward ? leading : trailing);
-                    lens.setTranslationX(left);
-                    lens.setScaleX(Math.max(1f, right - left) / width);
-                });
-                dockGlide.addListener(new android.animation.AnimatorListenerAdapter() {
-                    @Override public void onAnimationEnd(android.animation.Animator animation) {
-                        lens.setTranslationX(end);
-                        lens.setScaleX(1f);
-                    }
-                });
-                dockGlide.start();
+        if (target.getWidth() <= inset * 2) return;
+        float endLeft = target.getLeft() + inset;
+        float endRight = target.getRight() - inset;
+        float startLeft = lens.leftEdge;
+        float startRight = lens.rightEdge;
+        cancelDockGlide();
+        if (!animate || !dockMotion() || startRight <= startLeft ||
+            (startLeft == endLeft && startRight == endRight)) {
+            lens.setEdges(endLeft, endRight);
+            return;
+        }
+
+        boolean rightward = endLeft + endRight >= startLeft + startRight;
+        dockGlide = ValueAnimator.ofFloat(0f, 1f);
+        dockGlide.setDuration(180);
+        dockGlide.setInterpolator(new android.view.animation.LinearInterpolator());
+        dockGlide.addUpdateListener(animation -> {
+            float time = animation.getAnimatedFraction();
+            float leading = dockEdgeProgress(time / .78f);
+            float trailing = dockEdgeProgress((time - .22f) / .78f);
+            float left = startLeft + (endLeft - startLeft) * (rightward ? trailing : leading);
+            float right = startRight + (endRight - startRight) * (rightward ? leading : trailing);
+            lens.setEdges(left, right);
+        });
+        dockGlide.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator animation) {
+                lens.setEdges(endLeft, endRight);
+                dockGlide = null;
             }
         });
+        dockGlide.start();
     }
 
     private void cancelDockGlide() {
         if (dockGlide != null) {
-            dockGlide.cancel();
+            dockGlide.removeAllListeners();
             dockGlide.removeAllUpdateListeners();
+            dockGlide.cancel();
             dockGlide = null;
         }
     }
@@ -2380,12 +2401,12 @@ public final class MainActivity extends Activity {
         hideKeyboard();
         selectedThreads.clear();
         selecting = false;
-        DockPillBounds glideStart = dockSelectionPill != null && dockSelectionPill.getWidth() > 0
-            ? new DockPillBounds(dockSelectionPill.getTranslationX(),
-                dockSelectionPill.getWidth() * dockSelectionPill.getScaleX()) : null;
+        int previous = tab;
         tab = destination;
-        if (reuseTabs) replaceTabPage(glideStart);
-        else render();
+        if (reuseTabs) {
+            updateDockSelection(previous);
+            replaceTabPage();
+        } else render();
     }
 
     private void compose() {
