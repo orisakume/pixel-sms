@@ -54,7 +54,8 @@ final class TileIcons {
             case "Community theme" -> R.drawable.tile_community;
             case "Classic", "App themes" -> R.drawable.tile_classic;
             case "App wallpaper", "Custom app wallpaper", "Choose a photo", "Replace photo", "Use theme wallpaper", "Conversation wallpaper", "Follow app theme" -> R.drawable.tile_wallpaper;
-            case "System", "Appearance", "Open Android app settings" -> R.drawable.tile_system;
+            case "Appearance" -> R.drawable.tile_appearance;
+            case "System", "Open Android app settings" -> R.drawable.tile_system;
             case "Light" -> R.drawable.tile_light;
             case "Dark" -> R.drawable.tile_dark;
             case "AMOLED" -> R.drawable.tile_amoled;
