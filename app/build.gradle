@@ -15,8 +15,8 @@ android {
         applicationId 'com.pixelsms.app'
         minSdk 30
         targetSdk 37
-        versionCode 18
-        versionName '1.8.12'
+        versionCode 20
+        versionName '1.8.14'
         testInstrumentationRunner 'com.pixelsms.app.PixelQaInstrumentation'
         manifestPlaceholders = [appLabel: 'Pixel SMS']
     }
@@ -25,7 +25,7 @@ android {
         parallelTest {
             initWith debug
             applicationIdSuffix '.preview'
-            manifestPlaceholders = [appLabel: 'Pixel SMS Test']
+            manifestPlaceholders = [appLabel: 'Pixel SMS Clone']
             matchingFallbacks = ['debug']
         }
         release {

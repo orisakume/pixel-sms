@@ -5,7 +5,8 @@ final class OtpCodes {
         "(?i)\\b(?:otp|one[- ]time (?:password|code|passcode)|verification code|security code)\\b");
     private static final java.util.regex.Pattern OTP_DIGITS = java.util.regex.Pattern.compile("(?<![0-9])[0-9]{4,8}(?![0-9])");
     private static final java.util.regex.Pattern DAC = java.util.regex.Pattern.compile(
-        "(?i)\\bDAC\\s*[:=–-]?\\s*([0-9]{6}|[0-9]{4})\\b");
+        "(?i)\\b(?:DAC\\)?|delivery\\s+(?:access\\s+code|code|OTP))"
+            + "(?:\\s+is\\b)?[\\s_:=–—-]*([0-9]{6}|[0-9]{4})(?![0-9\\p{L}])");
     private static final java.util.regex.Pattern EXTRA_CONTEXT = java.util.regex.Pattern.compile(
         "(?i)\\b(?:passcode|authentication code|login code|confirmation code|verification pin)\\b");
 
@@ -18,7 +19,11 @@ final class OtpCodes {
     }
 
     static String findForExpiry(String text) {
-        return findNear(text, OTP_CONTEXT);
+        return isDeliveryCode(text) ? "" : findNear(text, OTP_CONTEXT);
+    }
+
+    static boolean isDeliveryCode(String text) {
+        return text != null && DAC.matcher(text).find();
     }
 
     private static String findNear(String text, java.util.regex.Pattern pattern) {

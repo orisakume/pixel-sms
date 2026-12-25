@@ -1294,6 +1294,36 @@ public final class PixelQaInstrumentation extends Instrumentation {
         expect(OtpCodes.find("Indane DAC: 045678").equals("045678"), "Six-digit DAC was missed");
         expect(OtpCodes.find("Indane DAC 12345").isEmpty(), "Invalid DAC length was accepted");
         expect(OtpCodes.findForExpiry("Indane DAC 045678").isEmpty(), "DAC changed existing expiry eligibility");
+        expect("045678".equals(OtpCodes.find("Indane delivery OTP (DAC): ___045678")), "Gas DAC was not extracted");
+        expect(OtpCodes.findForExpiry("Indane delivery OTP (DAC): ___045678").isEmpty(),
+            "A delivery access code must survive time-based cleanup even if the SMS calls it an OTP");
+        expect("045678".equals(OtpCodes.findForExpiry("Your login OTP is 045678")),
+            "Regular OTPs should remain eligible for time-based cleanup");
+        long sent = 1_000L;
+        long delivered = sent + 3 * 86_400_000L;
+        String gasCode = "Indane cylinder booking no. 91827364. Your DAC is 045678.";
+        DeliveryCodes deliveryCodes = new DeliveryCodes();
+        deliveryCodes.recordConfirmation("17", "VM-INDANE-S",
+            "Cylinder booking no. 91827364 could not be delivered.", delivered);
+        expect(!deliveryCodes.wasDelivered("17", "VM-INDANE-S", gasCode, sent),
+            "A failed delivery must not clear a DAC");
+        deliveryCodes.recordConfirmation("17", "VM-INDANE-S",
+            "Your cylinder was delivered successfully. Booking no. 91827364.", delivered);
+        expect(deliveryCodes.wasDelivered("17", "VM-INDANE-S", gasCode, sent),
+            "A matching delivery after three days did not clear the DAC");
+        expect(!deliveryCodes.wasDelivered("17", "VM-INDANE-S", gasCode.replace("91827364", "91827365"), sent),
+            "A different booking must retain its DAC");
+        expect(!deliveryCodes.wasDelivered("17", "VM-OTHER-S", gasCode, sent),
+            "A different sender must retain its DAC");
+        expect(!deliveryCodes.wasDelivered("17", "VM-INDANE-S", gasCode, delivered),
+            "A confirmation must follow the DAC");
+        expect(!deliveryCodes.wasDelivered("17", "VM-INDANE-S", "Indane DAC: 045678", sent),
+            "A DAC with no booking reference must stay in the inbox");
+        expect(!deliveryCodes.wasDelivered("18", "VM-INDANE-S", gasCode, sent),
+            "A confirmation in another thread must not clear the DAC");
+        deliveryCodes.recordConfirmation("22", "VM-COURIER-S", "Order #AB-4521 has been delivered.", delivered);
+        expect(deliveryCodes.wasDelivered("22", "VM-COURIER-S", "Order #AB-4521. Delivery code: 789012.", sent),
+            "A matching courier order did not clear its delivery code");
         var tokens = MessageTokens.extract("DAC 0042. Visit https://example.com/redeem or call +1-202-555-0187.", "0042");
         expect(tokens.size() == 3 && tokens.get(0).value().equals("0042") && tokens.get(0).sensitive() &&
             tokens.get(1).value().equals("https://example.com/redeem") &&
