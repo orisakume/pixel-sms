@@ -15,8 +15,8 @@ android {
         applicationId 'com.pixelsms.app'
         minSdk 30
         targetSdk 37
-        versionCode 20
-        versionName '1.8.14'
+        versionCode 21
+        versionName '1.8.16'
         testInstrumentationRunner 'com.pixelsms.app.PixelQaInstrumentation'
         manifestPlaceholders = [appLabel: 'Pixel SMS']
     }
