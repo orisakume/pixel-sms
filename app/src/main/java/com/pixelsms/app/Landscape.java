@@ -51,6 +51,7 @@ final class Landscape extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final int style;
     private final boolean motion, daylight, preserveAspect, particlesOnly;
+    private final boolean festivalArtwork, amoled;
     private boolean shrinePreview;
     private ShrineScene.Canopy shrineCanopy;
     private final NightSkyMotion nightSky;
@@ -92,17 +93,16 @@ final class Landscape extends View {
     Landscape(Context context, int style, boolean daylight, boolean motion, boolean preserveAspect,
               boolean particlesOnly, boolean amoled) {
         super(context);
-        photoResource = switch (style) {
-            case NewFestival.HOLI -> daylight ? R.drawable.wallpaper_holi_light :
-                amoled ? R.drawable.wallpaper_holi_amoled : R.drawable.wallpaper_holi_dark;
-            case NewFestival.UGADI -> R.drawable.wallpaper_ugadi;
+        int festiveResource = FestivalWallpaper.resource(style);
+        festivalArtwork = festiveResource != 0;
+        this.amoled = amoled;
+        photoResource = festivalArtwork ? festiveResource : switch (style) {
             case SeasonalThemes.SPRING -> R.drawable.wallpaper_spring;
             case SeasonalThemes.SUMMER -> R.drawable.wallpaper_summer;
             case SeasonalThemes.MONSOON -> R.drawable.wallpaper_monsoon;
             case SeasonalThemes.AUTUMN -> R.drawable.wallpaper_autumn;
             case SeasonalThemes.DEW -> R.drawable.wallpaper_dew;
             case SeasonalThemes.WINTER -> daylight ? R.drawable.wallpaper_winter : R.drawable.wallpaper_winter_night;
-            case NewFestival.GANESH -> R.drawable.wallpaper_ganesh;
             case WorldThemes.JAPANESE_SHRINE -> R.drawable.wallpaper_japanese_shrine;
             case WorldThemes.OLD_LONDON -> daylight ? R.drawable.wallpaper_old_london_light : R.drawable.wallpaper_old_london;
             case WorldThemes.MANGA -> R.drawable.wallpaper_manga;
@@ -113,7 +113,9 @@ final class Landscape extends View {
         this.style = style == LunarNewYear.SCENE || WorldThemes.includes(style) ||
             style >= 0 && style <= SeasonalThemes.WINTER ? style : 1;
         this.daylight = daylight;
-        if (daylight && photoResource != 0 && style != WorldThemes.OLD_LONDON && style != WorldThemes.MANGA) {
+        if (festivalArtwork) {
+            bitmapPaint.setColorFilter(FestivalWallpaper.modeFilter(daylight, amoled));
+        } else if (daylight && photoResource != 0 && style != WorldThemes.OLD_LONDON && style != WorldThemes.MANGA) {
             ColorMatrix color = new ColorMatrix();
             color.setSaturation(1.16f);
             bitmapPaint.setColorFilter(new ColorMatrixColorFilter(color));
@@ -152,7 +154,7 @@ final class Landscape extends View {
             float time = shrinePreview ? 12 * 3600 : java.time.LocalTime.now().toSecondOfDay();
             ShrineScene.visitors(canvas, paint, 0, ShrineScene.journey(time));
         }
-        boolean hasParticles = style >= 2 && style != FestivalCalendar.CHRISTMAS && style != LunarNewYear.SCENE;
+        boolean hasParticles = style >= 2;
         if (hasParticles && motion) {
             if (style == WorldThemes.JAPANESE_SHRINE) ShrineScene.motion(canvas, paint, seconds, shrinePreview);
             else if (WorldThemes.includes(style)) WorldThemes.motion(canvas, paint, style, seconds);
@@ -254,9 +256,8 @@ final class Landscape extends View {
         float width = photo.getWidth() * scale, height = photo.getHeight() * scale;
         float left = (getWidth() - width) / 2;
         float top = getHeight() < dpForPhoto(430) ? getHeight() - height : (getHeight() - height) / 2;
-        if (fit) canvas.drawColor(style == NewFestival.UGADI ? 0xff061912 :
-            style == NewFestival.GANESH ? 0xff18061d :
-                daylight ? 0xfff8ebe5 : photoResource == R.drawable.wallpaper_holi_amoled ? Color.BLACK : 0xff1a102d);
+        if (fit) canvas.drawColor(festivalArtwork ? FestivalWallpaper.marginColor(daylight, amoled) :
+            daylight ? 0xfff8ebe5 : 0xff1a102d);
         photoBounds.set(left, top, left + width, top + height);
         canvas.drawBitmap(photo, null, photoBounds, bitmapPaint);
         return true;
@@ -648,13 +649,16 @@ final class Landscape extends View {
             float x = (i * 83 % 340) + (float) Math.sin(i + seconds * .85f) * 18;
             float y = 45 + progress * 475;
             if (style == 2) x = 32 + i * 43 % 189 + progress * 110 + (float) Math.sin(i + seconds) * 18;
+            if (style == LunarNewYear.SCENE) y = 475 - progress * 420;
             if (style == 3 || style == FestivalCalendar.HALLOWEEN) y = 475 - progress * 420;
             if (style == FestivalCalendar.BHOGI) {
                 x = 113 + (i % 7) * 2 + (float) Math.sin(seconds + i) * (2 + 29 * progress);
                 y = 448 - progress * 232;
             }
             int alpha = (int) (215 * Math.min(1f, Math.min(progress * 9f, (1f - progress) * 9f)));
-            int tint = style == 2 ? 0xffb5da : (style == 3 || style == 6) ? 0xffd074 : 0xe9f7ff;
+            int tint = style == 2 ? (daylight ? 0xb94f86 : 0xffb5da) :
+                (style == 3 || style == 6 || style == LunarNewYear.SCENE) ? 0xffd074 :
+                daylight ? 0x6685a3 : 0xe9f7ff;
             paint.setColor((alpha << 24) | tint);
             if (style == 2 || style == 5) {
                 canvas.save();

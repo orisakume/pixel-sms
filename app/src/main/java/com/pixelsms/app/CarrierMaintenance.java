@@ -100,27 +100,8 @@ public final class CarrierMaintenance extends JobService {
         } catch (RuntimeException error) {
             Log.w("PixelSms", "Scheduled OTP cleanup could not read SMS", error);
         }
-        DeliveryCodes deliveries = new DeliveryCodes();
-        try (var rows = getContentResolver().query(Telephony.Sms.Inbox.CONTENT_URI,
-            new String[]{"thread_id", "_id", "body", "address", "date"},
-            "(body LIKE ? OR body LIKE ? OR body LIKE ?) AND date<=?",
-            new String[]{"%DAC%", "%delivery%", "%delivered%", Long.toString(now)},
-            "date DESC")) {
-            int checked = 0;
-            while (rows != null && checked++ < 4_000 && rows.moveToNext()) {
-                String thread = rows.getString(0);
-                String body = rows.getString(2);
-                String sender = rows.getString(3);
-                long date = rows.getLong(4);
-                if (deliveries.wasDelivered(thread, sender, body, date)) {
-                    result.add(new Code(thread, rows.getLong(1)));
-                } else {
-                    deliveries.recordConfirmation(thread, sender, body, date);
-                }
-            }
-        } catch (RuntimeException error) {
-            Log.w("PixelSms", "Scheduled delivery code cleanup could not read SMS", error);
-        }
+        // Delivery-code messages are exempted by OtpCodes.findForExpiry.
+        // Never archive them merely because an apparent confirmation arrived.
         return result;
     }
 

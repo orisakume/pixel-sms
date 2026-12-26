@@ -44,6 +44,7 @@ public final class PixelQaInstrumentation extends Instrumentation {
     private boolean translationPacks;
     private boolean customizationOnly;
     private boolean lightThemesOnly;
+    private boolean wallpaperModesOnly;
     private boolean applyManga;
     private boolean smsOrganization;
     private boolean largeEncryptedBackup;
@@ -60,6 +61,7 @@ public final class PixelQaInstrumentation extends Instrumentation {
         translationPacks = arguments != null && "true".equals(arguments.getString("translationPacks"));
         customizationOnly = arguments != null && "true".equals(arguments.getString("customizationOnly"));
         lightThemesOnly = arguments != null && "true".equals(arguments.getString("lightThemesOnly"));
+        wallpaperModesOnly = arguments != null && "true".equals(arguments.getString("wallpaperModesOnly"));
         applyManga = arguments != null && "true".equals(arguments.getString("applyManga"));
         smsOrganization = arguments != null && "true".equals(arguments.getString("smsOrganization"));
         largeEncryptedBackup = arguments != null && "true".equals(arguments.getString("largeEncryptedBackup"));
@@ -112,6 +114,7 @@ public final class PixelQaInstrumentation extends Instrumentation {
             if (largeEncryptedBackup) exerciseLargeEncryptedBackup();
             else if (smsOrganization) exerciseSmsOrganization();
             else if (motionOnly) exerciseMotionTiming();
+            else if (wallpaperModesOnly) exerciseWallpaperModes();
             else if (lightThemesOnly) runChecked(this::exerciseLightWallpapers);
             else if (customizationOnly) runChecked(() -> {
                 exerciseAppPermissions();
@@ -885,6 +888,63 @@ public final class PixelQaInstrumentation extends Instrumentation {
         catch (ReflectiveOperationException error) { throw new AssertionError(error); }
     }
 
+    private void exerciseWallpaperModes() throws java.io.IOException {
+        int width = 240, height = 420;
+        Bitmap frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(frame);
+        int[] before = new int[width * height];
+        int[] after = new int[width * height];
+        try {
+            for (int mode : new int[]{1, 2, 3}) {
+                for (int scene : new int[]{2, FestivalCalendar.DIWALI, FestivalCalendar.CHRISTMAS, LunarNewYear.SCENE}) {
+                    Landscape[] layer = new Landscape[1];
+                    runChecked(() -> {
+                        layer[0] = new Landscape(activity, scene, mode == 1, true, false, false, mode == 3);
+                        layer[0].layout(0, 0, width, height);
+                        frame.eraseColor(0);
+                        layer[0].draw(canvas);
+                        frame.getPixels(before, 0, width, 0, 0, width, height);
+                    });
+                    SystemClock.sleep(240);
+                    runChecked(() -> {
+                        frame.eraseColor(0);
+                        layer[0].draw(canvas);
+                        frame.getPixels(after, 0, width, 0, 0, width, height);
+                    });
+                    expect(!java.util.Arrays.equals(before, after),
+                        "Wallpaper motion did not draw for mode " + mode + ", scene " + scene);
+                    expect(java.util.Arrays.stream(after).distinct().limit(64).count() == 64,
+                        "Wallpaper artwork was flattened for mode " + mode + ", scene " + scene);
+                }
+                for (int screen : new int[]{2, 3, 4}) {
+                    runChecked(() -> {
+                        prefs.edit().putInt("mode", mode).putInt("scene", 2)
+                            .putBoolean("autoFestival", false).putBoolean("autoSeason", false)
+                            .putBoolean("themesEnabled", true).putBoolean("classicTheme", false)
+                            .putBoolean("appWallpaperEnabled", false).putBoolean("animation", true)
+                            .putBoolean("fullBackground", true).apply();
+                        set(activity, "selectedChat", -1);
+                        set(activity, "themeCategory", 0);
+                        render(screen == 4 ? 2 : screen);
+                        if (screen == 4) clickLabel("Personalize");
+                    });
+                    SystemClock.sleep(550);
+                    Bitmap screenshot = getUiAutomation().takeScreenshot();
+                    expect(screenshot != null, "Could not capture mode " + mode + ", screen " + screen);
+                    try (var output = context.openFileOutput("wallpaper-qa-" + mode + "-" + screen + ".png",
+                        Context.MODE_PRIVATE)) {
+                        expect(screenshot.compress(Bitmap.CompressFormat.PNG, 100, output), "Screenshot write failed");
+                    } finally {
+                        screenshot.recycle();
+                    }
+                }
+            }
+            report.append("12 Light, Dark and AMOLED artwork and animation checks passed.\n");
+        } finally {
+            frame.recycle();
+        }
+    }
+
     private void exerciseLightWallpapers() {
         Object original = get(activity, "conversations");
         Bitmap bitmap = Bitmap.createBitmap(360, 800, Bitmap.Config.ARGB_8888);
@@ -1013,6 +1073,28 @@ public final class PixelQaInstrumentation extends Instrumentation {
             expect(hasLabel(menu, name) || hasLabel(menu, name + " ✓"), "Missing Navaratri picker day " + (day + 1));
         }
         picker.dismiss();
+        clickLabel("Featured");
+        View filteredThemePage = (View) get(activity, "root");
+        expect(hasLabel(filteredThemePage, "Purple Night") || hasLabel(filteredThemePage, "Purple Night ✓"),
+            "Featured filter must retain its previews");
+        expect(!hasLabel(filteredThemePage, "Spring Bloom") && !hasLabel(filteredThemePage, "Spring Bloom ✓"),
+            "Featured filter must not add unrelated seasonal previews");
+        clickLabel("Personalize");
+        View optionsPage = (View) get(activity, "root");
+        expect(hasLabel(optionsPage, "Colors") && hasLabel(optionsPage, "App wallpaper")
+            && hasLabel(optionsPage, "Automatic Themes") && hasLabel(optionsPage, "Appearance"),
+            "Personalization shortcuts should be accessible without scrolling every theme");
+        android.widget.ScrollView galleryScroll = optionsPage.findViewById(android.R.id.list);
+        expect(galleryScroll != null, "Missing scrollable theme body");
+        int expectedClearance = (int) invoke("dp", new Class<?>[]{float.class},
+            (boolean) invoke("festivalDockHasBottomLane") ? 112f : 91f);
+        expect(galleryScroll.getChildAt(0).getPaddingBottom() >= expectedClearance,
+            "Last theme controls must scroll above the dock");
+        clickLabel("All");
+        View restoredThemePage = (View) get(activity, "root");
+        expect(hasLabel(restoredThemePage, "Spring Bloom") || hasLabel(restoredThemePage, "Spring Bloom ✓"),
+            "All themes must be recoverable after filtering");
+        report.append("Theme category shortcuts, complete gallery recovery and dock clearance checked.\n");
         for (int month = 1; month <= 12; month++) {
             int season = SeasonalThemes.current(LocalDate.of(2027, month, 1), 0);
             expect(SeasonalThemes.includes(season), "Missing India season");
@@ -1299,31 +1381,23 @@ public final class PixelQaInstrumentation extends Instrumentation {
             "A delivery access code must survive time-based cleanup even if the SMS calls it an OTP");
         expect("045678".equals(OtpCodes.findForExpiry("Your login OTP is 045678")),
             "Regular OTPs should remain eligible for time-based cleanup");
-        long sent = 1_000L;
-        long delivered = sent + 3 * 86_400_000L;
-        String gasCode = "Indane cylinder booking no. 91827364. Your DAC is 045678.";
-        DeliveryCodes deliveryCodes = new DeliveryCodes();
-        deliveryCodes.recordConfirmation("17", "VM-INDANE-S",
-            "Cylinder booking no. 91827364 could not be delivered.", delivered);
-        expect(!deliveryCodes.wasDelivered("17", "VM-INDANE-S", gasCode, sent),
-            "A failed delivery must not clear a DAC");
-        deliveryCodes.recordConfirmation("17", "VM-INDANE-S",
-            "Your cylinder was delivered successfully. Booking no. 91827364.", delivered);
-        expect(deliveryCodes.wasDelivered("17", "VM-INDANE-S", gasCode, sent),
-            "A matching delivery after three days did not clear the DAC");
-        expect(!deliveryCodes.wasDelivered("17", "VM-INDANE-S", gasCode.replace("91827364", "91827365"), sent),
-            "A different booking must retain its DAC");
-        expect(!deliveryCodes.wasDelivered("17", "VM-OTHER-S", gasCode, sent),
-            "A different sender must retain its DAC");
-        expect(!deliveryCodes.wasDelivered("17", "VM-INDANE-S", gasCode, delivered),
-            "A confirmation must follow the DAC");
-        expect(!deliveryCodes.wasDelivered("17", "VM-INDANE-S", "Indane DAC: 045678", sent),
-            "A DAC with no booking reference must stay in the inbox");
-        expect(!deliveryCodes.wasDelivered("18", "VM-INDANE-S", gasCode, sent),
-            "A confirmation in another thread must not clear the DAC");
-        deliveryCodes.recordConfirmation("22", "VM-COURIER-S", "Order #AB-4521 has been delivered.", delivered);
-        expect(deliveryCodes.wasDelivered("22", "VM-COURIER-S", "Order #AB-4521. Delivery code: 789012.", sent),
-            "A matching courier order did not clear its delivery code");
+        String[][] handover = {
+            {"Order AB-4521. Delivery code: 789012.", "789012"},
+            {"Your pickup PIN is 0042", "0042"},
+            {"Your handover verification code is 000123", "000123"},
+            {"OTP for your parcel delivery: 012345", "012345"},
+            {"OTP 123456 for your order delivery.", "123456"},
+            {"Your OTP is 393939. Share with your delivery executive on arrival.", "393939"}
+        };
+        for (String[] sample : handover) {
+            expect(sample[1].equals(OtpCodes.find(sample[0])), "Delivery/pickup extraction failed: " + sample[0]);
+            expect(OtpCodes.isDeliveryCode(sample[0]) && OtpCodes.findForExpiry(sample[0]).isEmpty(),
+                "Delivery/pickup code eligible for time-based cleanup: " + sample[0]);
+        }
+        expect(!OtpCodes.isDeliveryCode("Your login OTP is 045678. Track delivery of your statement online."),
+            "Unrelated delivery mention exempted a login OTP");
+        expect(!OtpCodes.isDeliveryCode("Your transaction OTP is 123456. Do not share with a delivery agent."),
+            "A payment OTP was mistaken for a delivery code");
         var tokens = MessageTokens.extract("DAC 0042. Visit https://example.com/redeem or call +1-202-555-0187.", "0042");
         expect(tokens.size() == 3 && tokens.get(0).value().equals("0042") && tokens.get(0).sensitive() &&
             tokens.get(1).value().equals("https://example.com/redeem") &&
@@ -1342,11 +1416,38 @@ public final class PixelQaInstrumentation extends Instrumentation {
             JSONObject recent = new JSONObject().put("body", "Your verification code is 123456")
                 .put("receivedAt", now - 23 * 3_600_000L).put("smsId", 992);
             conversation.optJSONArray("messages").put(recent);
+            JSONObject delayed = new JSONObject().put("body", "Invoice details. Indane booking no. 91827364. DAC: 045678")
+                .put("receivedAt", now - 73 * 3_600_000L).put("smsId", 994).put("rawAddress", "VM-INDANE-S");
+            JSONObject delivered = new JSONObject().put("body", "Indane cylinder booking no. 91827364 was delivered successfully.")
+                .put("receivedAt", now - 2 * 3_600_000L).put("smsId", 995).put("rawAddress", "VM-INDANE-S");
+            JSONObject pickup = new JSONObject().put("body", "Your pickup PIN is 0042")
+                .put("receivedAt", now - 49 * 3_600_000L).put("smsId", 996).put("rawAddress", "VM-COURIER-S");
+            JSONObject otherRef = new JSONObject().put("body", "Booking no. 91827365. DAC: 0022")
+                .put("receivedAt", now - 49 * 3_600_000L).put("smsId", 997).put("rawAddress", "VM-INDANE-S")
+                .put("subscriptionId", 1);
+            JSONObject anotherSim = new JSONObject().put("body", "Booking no. 91827364. DAC: 0033")
+                .put("receivedAt", now - 49 * 3_600_000L).put("smsId", 998).put("rawAddress", "VM-INDANE-S")
+                .put("subscriptionId", 2);
+            delayed.put("subscriptionId", 1);
+            delivered.put("subscriptionId", 1);
+            conversation.optJSONArray("messages").put(delayed).put(delivered).put(pickup).put(otherRef).put(anotherSim);
+            JSONObject local = chat("Local OTP fixture", "Your OTP is 654321", "SMS", "", false);
+            JSONObject localOld = local.optJSONArray("messages").optJSONObject(0)
+                .put("receivedAt", now - 49 * 3_600_000L);
+            JSONObject localDelivery = new JSONObject().put("body", "Your OTP 000123 for your delivery")
+                .put("receivedAt", now - 73 * 3_600_000L);
+            local.optJSONArray("messages").put(localDelivery);
             prefs.edit().putBoolean("otpCleanup", true).apply();
-            set(activity, "conversations", new JSONArray().put(conversation));
+            set(activity, "conversations", new JSONArray().put(conversation).put(local));
             invoke("cleanUp", new Class<?>[]{boolean.class}, false);
             expect(old.optLong("deletedAt") > 0 && recent.optLong("deletedAt") == 0,
                 "Carrier OTP cutoff did not archive only the old code");
+            expect(delayed.optLong("deletedAt") == 0 && delivered.optLong("deletedAt") == 0 &&
+                pickup.optLong("deletedAt") == 0 && otherRef.optLong("deletedAt") == 0 &&
+                anotherSim.optLong("deletedAt") == 0,
+                "Delivery/pickup messages disappeared despite delayed delivery or confirmation");
+            expect(localOld.optLong("deletedAt") > 0 && localDelivery.optLong("deletedAt") == 0,
+                "Local cleanup should archive regular OTPs, not delivery codes");
             invoke("setMessageDeleted", new Class<?>[]{JSONObject.class, JSONObject.class, long.class}, conversation, old, 0L);
             invoke("cleanUp", new Class<?>[]{boolean.class}, false);
             expect(old.optLong("deletedAt") == 0, "Restored carrier OTP was immediately archived again");
@@ -1357,9 +1458,10 @@ public final class PixelQaInstrumentation extends Instrumentation {
                 .put("receivedAt", now + 1));
             invoke("applyDeviceFlags", new Class<?>[]{JSONObject.class}, reloaded);
             expect(reloaded.optLong("deletedAt") == 0 && reloaded.getJSONArray("messages").getJSONObject(0).optLong("deletedAt") > 0 &&
-                reloaded.getJSONArray("messages").getJSONObject(2).optLong("deletedAt") == 0,
+                reloaded.getJSONArray("messages").getJSONObject(
+                    reloaded.getJSONArray("messages").length() - 1).optLong("deletedAt") == 0,
                 "A new carrier message was hidden by a previously archived conversation");
-            report.append("Carrier OTP cutoff, restored-code exemption, and new messages after thread deletion.\n");
+            report.append("Carrier/local OTP cutoff, delivery and pickup retention at 49–73 hours despite confirmation, restored-code exemption, and new messages after thread deletion.\n");
         } catch (org.json.JSONException error) { throw new AssertionError(error); }
         finally {
             prefs.edit().putBoolean("otpCleanup", false).apply();
@@ -1587,7 +1689,7 @@ public final class PixelQaInstrumentation extends Instrumentation {
 
     private void exerciseSettings() {
         String[] names = {"Full background", "Liquid glass dock", "Animations", "Haptic feedback",
-            "Screen privacy", "OTP auto-delete after 24 hours"};
+            "Screen privacy", "Regular OTP auto-delete after 24 hours"};
         String[] keys = {"fullBackground", "liquidGlassDock", "animation", "haptics", "secure", "otpCleanup"};
         for (int i = 0; i < names.length; i++) {
             prefs.edit().putBoolean(keys[i], false).apply();

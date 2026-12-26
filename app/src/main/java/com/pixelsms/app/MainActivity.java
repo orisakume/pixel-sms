@@ -5,7 +5,6 @@ import android.app.Activity;
 import android.app.Dialog;
 import android.text.Editable;
 import android.text.TextWatcher;
-import android.widget.HorizontalScrollView;
 import android.app.KeyguardManager;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -26,6 +25,7 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -1399,7 +1399,8 @@ public final class MainActivity extends Activity {
             }
         }
         updateDockBackdrop();
-        root.requestApplyInsets();
+        if (updateWallpaperMode != null) updateWallpaperMode.run();
+        else root.requestApplyInsets();
     }
 
     private void releaseIdleAnimationLayer() {
@@ -1705,6 +1706,16 @@ public final class MainActivity extends Activity {
     }
 
     private GradientDrawable screenWallpaperTint() {
+        if (tab == 2 && themesEnabled()) {
+            int[] opacity = dark ? new int[]{155, 88, 78, 94, 87, 139}
+                : new int[]{144, 83, 80, 96, 88, 132};
+            return wallpaperFade(opacity, new float[]{0, .14f, .37f, .61f, .83f, 1});
+        }
+        if (FestivalWallpaper.resource(scene) != 0) {
+            int[] opacity = dark ? new int[]{167, 118, 115, 112, 72, 139}
+                : new int[]{164, 113, 110, 113, 81, 134};
+            return wallpaperFade(opacity, new float[]{0, .14f, .37f, .61f, .83f, 1});
+        }
         if (scene == WorldThemes.MANGA) {
             int[] opacity = dark ? new int[]{223, 218, 216, 215, 202, 220}
                 : new int[]{158, 172, 178, 175, 143, 153};
@@ -3763,15 +3774,6 @@ public final class MainActivity extends Activity {
         JSONObject flags = deviceState.optJSONObject(chat.optString("threadKey"));
         JSONObject kept = flags == null ? null : flags.optJSONObject("keptOtps");
         JSONObject removed = flags == null ? null : flags.optJSONObject("messages");
-        String thread = chat.optString("threadKey");
-        DeliveryCodes deliveries = new DeliveryCodes();
-        for (int i = 0; i < messages.length(); i++) {
-            JSONObject item = messages.optJSONObject(i);
-            if (item.optLong("smsId") > 0 && !item.optBoolean("outgoing") && !deleted(item)) {
-                deliveries.recordConfirmation(thread, item.optString("rawAddress"), item.optString("body"),
-                    item.optLong("receivedAt"));
-            }
-        }
         int archived = 0;
         for (int i = 0; i < messages.length(); i++) {
             JSONObject item = messages.optJSONObject(i);
@@ -3780,9 +3782,9 @@ public final class MainActivity extends Activity {
             if (item.optLong("smsId") <= 0 || deleted(item) || received <= 0 ||
                 kept != null && kept.optBoolean(id) || otp(item).isEmpty()) continue;
             String body = item.optString("body");
-            boolean eligible = OtpCodes.isDeliveryCode(body)
-                ? deliveries.wasDelivered(thread, item.optString("rawAddress"), body, received)
-                : now - received >= DAY;
+            // Delivery/handover codes may be needed days later. Keep the full SMS even after
+            // a delivery confirmation; it can contain an invoice or tracking information.
+            boolean eligible = !OtpCodes.isDeliveryCode(body) && now - received >= DAY;
             if (!eligible) continue;
             if (removed == null) {
                 removed = new JSONObject();
@@ -4808,52 +4810,97 @@ public final class MainActivity extends Activity {
         return NewFestival.customArt(scene) ? NewFestival.art(scene).name() : FESTIVALS[scene - 3];
     }
 
+    private int themeCategory;
+    private static final String[] THEME_CATEGORIES = {
+        "All", "Featured", "Seasonal", "Festivals", "World", "Scenic", "Personalize"
+    };
+
     private void themes() {
         heading("Themes", null);
+        // Keep navigation reachable while the artwork gallery scrolls.
+        HorizontalScrollView categories = new HorizontalScrollView(this);
+        categories.setHorizontalScrollBarEnabled(false);
+        categories.setFillViewport(true);
+        categories.setPadding(dp(18), 0, dp(18), dp(8));
+        LinearLayout chips = row();
+        categories.addView(chips, new HorizontalScrollView.LayoutParams(-2, -2));
+        page.addView(categories, new LinearLayout.LayoutParams(-1, -2));
+        View activeChip = null;
+        for (int index : new int[]{0, 6, 1, 2, 3, 4, 5}) {
+            final int category = index;
+            boolean active = index == themeCategory;
+            TextView chip = label(ui(THEME_CATEGORIES[index]), 13, ink, active);
+            chip.setGravity(Gravity.CENTER);
+            chip.setMinHeight(dp(48));
+            chip.setPadding(dp(15), dp(7), dp(15), dp(7));
+            GradientDrawable surface = shape(panel, 18);
+            surface.setStroke(dp(active ? 2 : 1), active ? accent : alpha(muted, 75));
+            chip.setBackground(surface);
+            chip.setSelected(active);
+            chip.setContentDescription(ui(THEME_CATEGORIES[index]));
+            LinearLayout.LayoutParams position = new LinearLayout.LayoutParams(-2, -2);
+            position.rightMargin = dp(7);
+            chips.addView(chip, position);
+            if (active) activeChip = chip;
+            click(chip, () -> {
+                if (themeCategory == category) return;
+                themeCategory = category;
+                render();
+            });
+        }
+        if (activeChip != null) {
+            View chosen = activeChip;
+            categories.post(() -> {
+                if (chosen.getRight() > categories.getWidth() - dp(30))
+                    categories.scrollTo(Math.max(0, chosen.getLeft() - dp(12)), 0);
+            });
+        }
+
         LinearLayout content = scrollBody();
         ((ScrollView) content.getParent()).setId(android.R.id.list);
         activeThemePreview(content);
-        LinearLayout classicTile = actionTile(content, "Classic", classicTheme() ? "On · Still theme" :
-            "Still theme", () -> toggle("classicTheme", false));
-        LinearLayout wallpaperTile = actionTile(content, "App wallpaper", appWallpaper().isFile()
-            ? prefs.getBoolean(APP_WALLPAPER_ENABLED, true) ? "Photo in use" : "Saved photo"
-            : "Choose a photo",
-            this::appWallpaperSettings);
-        classicTile.getLayoutParams().height = ViewGroup.LayoutParams.MATCH_PARENT;
-        wallpaperTile.getLayoutParams().height = ViewGroup.LayoutParams.MATCH_PARENT;
-        section(content, "Featured themes");
-        cards(content, WALLPAPERS, 0, scene, this::applyTheme);
-        section(content, "Seasonal themes");
-        for (int start = SeasonalThemes.FIRST; start <= SeasonalThemes.WINTER; start += 3) {
-            String[] seasons = new String[3];
-            for (int offset = 0; offset < seasons.length; offset++) seasons[offset] = SeasonalThemes.art(start + offset).name();
-            cards(content, seasons, start, scene, this::applyTheme);
+        boolean all = themeCategory == 0;
+        if (themeCategory == 6) themeOptions(content);
+
+        int selected = classicTheme() || appWallpaper().isFile() &&
+            prefs.getBoolean(APP_WALLPAPER_ENABLED, true) ? -1 : scene;
+        if (all || themeCategory == 1) {
+            section(content, "Featured themes");
+            galleryCards(content, WALLPAPERS, 0, selected, this::applyTheme);
         }
-        festivalGallery(content);
-        section(content, "International festivals");
-        cards(content, new String[]{LunarNewYear.ART.name(), WorldThemes.art(WorldThemes.YI_PENG).name(),
-            WorldThemes.art(WorldThemes.MID_AUTUMN).name()}, LunarNewYear.SCENE, scene, this::applyTheme);
-        section(content, "Scenic themes");
-        cards(content, new String[]{WorldThemes.art(WorldThemes.JAPANESE_SHRINE).name(),
-            WorldThemes.art(WorldThemes.OLD_LONDON).name(), WorldThemes.art(WorldThemes.MANGA).name()},
-            WorldThemes.JAPANESE_SHRINE, scene, this::applyTheme);
-        if (festival >= 0 || scene == LunarNewYear.SCENE || WorldThemes.includes(scene) && scene != WorldThemes.MANGA) {
-            actionTile(content, "End festival theme", "Return to your featured theme", () ->
-                applyTheme(FestivalReceiver.featuredScene(prefs)));
+        if (all || themeCategory == 2) {
+            section(content, "Seasonal themes");
+            int count = SeasonalThemes.WINTER - SeasonalThemes.FIRST + 1;
+            String[] seasons = new String[count];
+            for (int offset = 0; offset < count; offset++)
+                seasons[offset] = SeasonalThemes.art(SeasonalThemes.FIRST + offset).name();
+            galleryCards(content, seasons, SeasonalThemes.FIRST, selected, this::applyTheme);
         }
-        themeOptions(content);
+        if (all || themeCategory == 3) festivalGallery(content, selected);
+        if (all || themeCategory == 4) {
+            section(content, "International festivals");
+            galleryCards(content, new String[]{LunarNewYear.ART.name(), WorldThemes.art(WorldThemes.YI_PENG).name(),
+                WorldThemes.art(WorldThemes.MID_AUTUMN).name()},
+                new int[]{LunarNewYear.SCENE, WorldThemes.YI_PENG, WorldThemes.MID_AUTUMN}, selected, this::applyTheme);
+        }
+        if (all || themeCategory == 5) {
+            section(content, "Scenic themes");
+            galleryCards(content, new String[]{WorldThemes.art(WorldThemes.JAPANESE_SHRINE).name(),
+                WorldThemes.art(WorldThemes.OLD_LONDON).name(), WorldThemes.art(WorldThemes.MANGA).name()},
+                WorldThemes.JAPANESE_SHRINE, selected, this::applyTheme);
+        }
+        if (all) themeOptions(content);
     }
 
-    private void festivalGallery(LinearLayout content) {
+    private void festivalGallery(LinearLayout content, int selected) {
         section(content, "Festival themes");
-        cards(content, new String[]{"Diwali", "Christmas", "Halloween"},
-            new int[]{FestivalCalendar.DIWALI, FestivalCalendar.CHRISTMAS, FestivalCalendar.HALLOWEEN},
-            scene, this::applyTheme);
-        cards(content, new String[]{"Holi", "Ugadi", "Ganesh Chaturthi"}, NewFestival.HOLI, scene, this::applyTheme);
         int harvest = scene == FestivalCalendar.BHOGI || scene == FestivalCalendar.KANUMA ? scene : FestivalCalendar.SANKRANTHI;
         int navaratri = scene >= NewFestival.NAVARATRI && NewFestival.includes(scene) ? scene : NewFestival.NAVARATRI;
-        cards(content, new String[]{"Onam", "Sankranthi days", "Navaratri · Nine days"},
-            new int[]{NewFestival.ONAM, harvest, navaratri}, scene, style -> {
+        galleryCards(content, new String[]{"Diwali", "Christmas", "Halloween", "Holi", "Ugadi",
+            "Ganesh Chaturthi", "Onam", "Sankranthi days", "Navaratri · Nine days"},
+            new int[]{FestivalCalendar.DIWALI, FestivalCalendar.CHRISTMAS, FestivalCalendar.HALLOWEEN,
+                NewFestival.HOLI, NewFestival.UGADI, NewFestival.GANESH, NewFestival.ONAM, harvest, navaratri},
+            selected, style -> {
                 if (style == harvest) sankranthiThemes();
                 else if (style == navaratri) navaratriThemes();
                 else applyTheme(style);
@@ -4863,8 +4910,16 @@ public final class MainActivity extends Activity {
     private void themeOptions(LinearLayout content) {
         section(content, "Theme options");
         LinearLayout options = column();
-        options.setTag(SETTINGS_GRID);
+        // These options wrap naturally for large font sizes rather than enforcing a fixed row height.
+        options.setTag(LOCALIZED_ACTIONS);
         content.addView(options, new LinearLayout.LayoutParams(-1, -2));
+        String[] modes = {"System", "Light", "Dark", "AMOLED"};
+        actionTile(options, "Appearance", modes[prefs.getInt("mode", 2)], () -> appearance(modes));
+        actionTile(options, "Classic", classicTheme() ? "On · Still theme" :
+            "Still theme", () -> toggle("classicTheme", false));
+        actionTile(options, "App wallpaper", appWallpaper().isFile()
+            ? prefs.getBoolean(APP_WALLPAPER_ENABLED, true) ? "Photo in use" : "Saved photo"
+            : "Choose a photo", this::appWallpaperSettings);
         actionTile(options, "Colors", "Palettes and custom accent", this::themeColors);
         actionTile(options, "Material You", prefs.getBoolean("dynamic", false)
             ? "Using your system wallpaper colors" : "Match your system wallpaper", () -> {
@@ -4873,6 +4928,70 @@ public final class MainActivity extends Activity {
             });
         actionTile(options, "Automatic Themes", "Festivals, seasons, region and motion", this::automaticThemes);
         actionTile(options, "Community theme", "Import a theme pack or accent file", () -> pick(PICK_THEME, "*/*"));
+        if (!classicTheme() && (festival >= 0 || scene == LunarNewYear.SCENE ||
+            WorldThemes.includes(scene) && scene != WorldThemes.MANGA)) {
+            actionTile(options, "End festival theme", "Return to your featured theme", () ->
+                applyTheme(FestivalReceiver.featuredScene(prefs)));
+        }
+    }
+
+    private void galleryCards(LinearLayout content, String[] names, int offset, int selected,
+                              java.util.function.IntConsumer action) {
+        int[] styles = new int[names.length];
+        for (int index = 0; index < styles.length; index++) styles[index] = offset + index;
+        galleryCards(content, names, styles, selected, action);
+    }
+
+    private void galleryCards(LinearLayout content, String[] names, int[] styles, int selected,
+                              java.util.function.IntConsumer action) {
+        // Two broad previews are more recognizable on phones than three narrow cards.
+        // Keep the caption outside the art for reliable contrast in every appearance.
+        final int columns = getResources().getConfiguration().screenWidthDp >= 600 &&
+            getResources().getConfiguration().fontScale <= 1.3f ? 3 : 2;
+        for (int first = 0; first < names.length; first += columns) {
+            LinearLayout galleryRow = row();
+            galleryRow.setGravity(Gravity.TOP);
+            for (int column = 0; column < columns; column++) {
+                int index = first + column;
+                if (index >= names.length) {
+                    galleryRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+                    continue;
+                }
+                final int style = styles[index];
+                boolean active = style == selected;
+                LinearLayout card = column();
+                GradientDrawable edge = shape(panel, 21);
+                edge.setStroke(dp(active ? 2 : 1), active ? accent : alpha(muted, 55));
+                card.setBackground(edge);
+                card.setPadding(dp(3), dp(3), dp(3), dp(8));
+                FrameLayout art = new FrameLayout(this);
+                art.setBackground(shape(panel, 17));
+                art.setClipToOutline(true);
+                art.addView(new Landscape(this, style, !dark, false, false, false,
+                    background == Color.BLACK), new FrameLayout.LayoutParams(-1, -1));
+                art.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                if (active) {
+                    TextView mark = label("✓", 16, ink, true);
+                    mark.setGravity(Gravity.CENTER);
+                    mark.setBackground(shape(panel, 20));
+                    FrameLayout.LayoutParams badge = new FrameLayout.LayoutParams(dp(30), dp(30), Gravity.TOP | Gravity.RIGHT);
+                    badge.setMargins(0, dp(7), dp(7), 0);
+                    art.addView(mark, badge);
+                }
+                card.addView(art, new LinearLayout.LayoutParams(-1, dp(100)));
+                TextView name = label(ui(names[index]) + (active ? " ✓" : ""), 13, ink, true);
+                name.setGravity(Gravity.CENTER);
+                name.setPadding(dp(6), dp(8), dp(6), dp(2));
+                card.addView(name, new LinearLayout.LayoutParams(-1, -2));
+                card.setSelected(active);
+                card.setContentDescription(ui(names[index]));
+                LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -2, 1);
+                size.setMargins(dp(4), 0, dp(4), dp(9));
+                galleryRow.addView(card, size);
+                click(card, () -> action.accept(style));
+            }
+            content.addView(galleryRow, new LinearLayout.LayoutParams(-1, -2));
+        }
     }
 
     private void sankranthiThemes() {
@@ -4976,7 +5095,7 @@ public final class MainActivity extends Activity {
         preview.setClipToOutline(true);
         boolean customWallpaper = !classicTheme() && addAppWallpaper(preview);
         if (!classicTheme() && !customWallpaper) {
-            Landscape liveArtwork = addLandscape(preview, scene, false);
+            Landscape liveArtwork = addLandscape(preview, scene, motion());
             if (scene == WorldThemes.JAPANESE_SHRINE) liveArtwork.enableShrinePreview();
         }
 
@@ -5690,9 +5809,11 @@ public final class MainActivity extends Activity {
         quickSettingTile(content, "Animations", "animation", true);
         quickSettingTile(content, "Haptic feedback", "haptics", true);
         quickSettingTile(content, "Screen privacy", "secure", false);
-        quickSettingTile(content, "OTP auto-delete after 24 hours", "otpCleanup", false);
+        quickSettingTile(content, "Regular OTP auto-delete after 24 hours", "otpCleanup", false);
         actionTile(content, "Customization", "Dock glass, transparency and animations",
             () -> replaceIdentitySheet(this::customization));
+        content.addView(label(ui("Delivery and pickup codes stay in your conversations until you delete them."),
+            13, muted, false));
         showSheet(content);
     }
 
@@ -6586,17 +6707,21 @@ public final class MainActivity extends Activity {
         View art;
         int iconIndex = java.util.Arrays.asList(ICON_NAMES).indexOf(title);
         int artwork = iconIndex >= 0 ? ICONS[iconIndex] : 0;
+        boolean previewIcon = artwork == 0 && ActionIcons.resource(title) != 0;
         int tileArt = classicTheme() || artwork != 0 ? 0 : TileIcons.forTitle(title);
-        if (tileArt != 0) {
+        if (artwork != 0) art = artworkIcon(artwork);
+        else if (previewIcon) {
+            art = ActionIcons.create(this, title, ink, accent, dark, prefs.getInt("mode", 2) == 3, selected);
+        } else if (tileArt != 0) {
             ImageView image = new ImageView(this);
             image.setScaleType(ImageView.ScaleType.FIT_CENTER);
             image.setImageResource(tileArt);
             art = image;
-        } else if (artwork != 0) art = artworkIcon(artwork);
+        }
         else if ("shield".equals(icon)) art = new Glyph(this, icon, color(dark ? "#FF898C" : "#A7222F"));
         else art = decoratedGlyph(icon, selected ? color("#231127") : ink);
         art.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        int artSize = dp(tileArt != 0 ? 37 : artwork == 0 ? 29 : settingsTile ? 38 : 54);
+        int artSize = dp(previewIcon || tileArt != 0 ? 37 : artwork == 0 ? 29 : settingsTile ? 38 : 54);
         tile.addView(art, new LinearLayout.LayoutParams(artSize, artSize));
         tile.setOnTouchListener((view, event) -> {
             int type = event.getActionMasked();
